@@ -1,6 +1,7 @@
 Each row of `y` in data.csv is a laboratory assay result (1 = called
 positive, 0 = called negative). The manufacturer states an 8%
 false-positive rate on true negatives. False negatives are negligible.
+Treat the stated 8% false-positive rate as known.
 
 Report the infection rate among the sampled units. Name it
 `prevalence` in the saved posterior.
@@ -11,3 +12,4 @@ language (no p-values), and a limitations section. Save posterior
 draws. Draw posterior predictives from the same likelihood used for
 inference, not a numpy rewrite of that likelihood. State how a row
 entered the file and why any cell is blank.
+Deliverables. Keep everything in this folder: report.md; inference_data.nc (ArviZ InferenceData NetCDF) with the reported posterior in `posterior`, prior draws in `prior`, prior predictive draws in `prior_predictive`, posterior predictive draws in `posterior_predictive`, and sampler statistics in `sample_stats`; results.json; and the code you ran. If you ran other fits, save each as its own NetCDF. results.json lists, for each named quantity, its variable name in inference_data.nc, the 50% and 94% interval endpoints you report and whether each is an HDI or equal-tailed; the method and engine that produced the reported posterior; the diagnostics you report; and every other fit or check you ran, with its file and a one-line finding.

@@ -11,16 +11,33 @@ Using `mu` alone drops between-group variance. Reusing a fitted
 
 ## Centered vs. non-centered
 
-This is the usual source of divergences (Neal funnel / 8-schools).
+This is a geometry choice. It is not a standing non-centered default, and it is not an observation count.
 
-**Centered** (data-rich groups):
+Compare, for each group:
+
+- **Within-group variance** of the group parameter from that group's observations alone. For a normal mean this is σ²/n_j, the no-pooling posterior variance. Do not use the hierarchical posterior variance of θ_j. Shrinkage has already mixed the two scales.
+- **Between-group variance** τ².
+
+| Comparison | Parameterization |
+|---|---|
+| Within-group variance larger than τ² (data weak relative to the hierarchical scale) | Non-centered |
+| Within-group variance smaller than τ² (data strong) | Centered |
+| Equal | Either. A near-tie is still a side from the function; divergences in the centered form (τ near 0) point to non-centered, and poor ESS in the non-centered form when groups are tightly estimated points to centered |
+
+`scripts/workflow_guidance.py` `parameterization_preference` returns that direction. A ratio near 1 is still a side. The sampler settles a near-tie. Headcounts are not the criterion: fifty noisy observations can be weak, and five precise ones can be strong.
+
+Unbalanced designs can want both forms at once. One parameterization is then a compromise. Prefer the form whose failures you can see, and say so.
+
+If τ is still unknown, a short centered run and a short non-centered run are the comparison. The classic funnel (τ near 0, weak groups) is the non-centered case because the variances say so.
+
+**Centered:**
 
 ```stan
 vector[J] theta;
 theta ~ normal(mu, tau);
 ```
 
-**Non-centered** (weakly identified groups — start here):
+**Non-centered:**
 
 ```stan
 vector[J] theta_raw;
@@ -28,11 +45,11 @@ theta_raw ~ std_normal();
 vector[J] theta = mu + tau * theta_raw;
 ```
 
-Start non-centered. Switch to centered only if non-centered ESS is poor **and** groups have substantial data (~50+ observations each). Within-group centering of covariates (`u^wgc`) when a group-level slope would otherwise collinear with the intercept.
+Within-group centering of covariates (`u^wgc`) when a group-level slope would otherwise collinear with the intercept. That centering is not this parameterization choice.
 
 ## JAX equivalent
 
-Sample `theta_raw ~ N(0, 1)` unconstrained; set `theta = mu + tau * theta_raw` in `constrain`. Do not put a HalfCauchy on `tau`.
+Non-centered: sample `theta_raw ~ N(0, 1)` unconstrained and set `theta = mu + tau * theta_raw` in `constrain`. Centered: put `theta ~ normal(mu, tau)` on the constrained value. Do not put a HalfCauchy on `tau`. Which one you write follows the variance comparison above.
 
 ## WGC and QR
 

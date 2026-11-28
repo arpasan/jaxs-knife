@@ -2,7 +2,9 @@
 
 Compare genuinely different assumptions, not for stepwise variable selection. LOO is not a test of “effect ≠ 0” ([CV-FAQ](https://users.aalto.fi/~ave/CV-FAQ.html)).
 
-Prefer **PSIS-LOO** over WAIC. Match the CV partition to the predictive task (LOO vs leave-one-group-out vs leave-future-out). That partition is the **structure of `log_lik`**: leave-one-group-out needs one summed entry per group, not one per row. Keep the heading honest.
+Prefer **PSIS-LOO** over WAIC. Match the CV partition to the predictive task (LOO vs. leave-one-group-out vs. leave-future-out). That partition is the **structure of `log_lik`**: leave-one-group-out needs one summed entry per group, not one per row. Keep the heading honest.
+
+For a lagged or time-ordered outcome, row-wise PSIS-LOO conditions on both neighbors of a left-out time. That is not the forecast. Leave-future-out scores the observations after a time origin using only the past. `arviz_stats.lfo_cv` does this when the InferenceData has a time dimension and you supply a sampling wrapper that can refit: `method="exact"` refits at every origin, `method="approx"` carries the posterior with PSIS and refits when Pareto-k exceeds the threshold (default 0.7). A high Pareto-k on that approximation means refit. It is not a trusted ELPD. Do not report row-wise LOO as the time-series score. The posterior predictive check of the series is a different object ([model-criticism.md](model-criticism.md)).
 
 ```python
 comparison = az.compare({"m1": idata_1, "m2": idata_2})

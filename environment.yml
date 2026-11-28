@@ -1,3 +1,7 @@
+# Solver images install this file before any arm starts, including
+# CmdStan 2.39. install_cmdstan is an image step, not a solver step.
+# A solver that installs cmdstanpy, CmdStan, PyMC, jax, jaxlib, or
+# blackjax is not a valid arm.
 name: jaxs-knife
 channels:
   - conda-forge
@@ -18,4 +22,6 @@ dependencies:
       - "nutpie[stan]>=0.16.11"
       - "blackjax>=1.6.2"
       - jax
+      - jaxlib
+      - "pymc>=5.16"
       - "bridgestan>=2.9.0"

@@ -20,6 +20,7 @@ except ImportError as exc:  # pragma: no cover
     raise ImportError("arviz is required for diagnose_model") from exc
 
 from json_util import json_default
+from workflow_guidance import assess_approximation
 
 try:
     import arviz_stats as azs
@@ -38,6 +39,10 @@ MIN_NUTS_CHAINS = 4
 _CHAIN_FLOOR_MARKER = "n_chains<4"
 _APPROX_METHODS = frozenset({"pathfinder", "vi", "laplace"})
 _ESS_SKIP = ("y_rep", "yrep", "log_lik", "log_likelihood", "lp__")
+_RATIO_NAMES = ("log_importance_ratio", "log_importance_ratios")
+_INIT_ROLES = frozenset(
+    {"init", "initialization", "initialisation", "warmup", "warm up", "nuts init"}
+)
 
 
 def _canonical_method(label: str) -> str:
@@ -99,6 +104,56 @@ def resolve_inference_method(idata: Any, inference_method: Optional[str] = None)
         if found:
             return _canonical_method(found)
     return "nuts"
+
+
+def resolve_inference_role(idata: Any, inference_role: Optional[str] = None) -> str:
+    """Resolve whether an approximation is an init or the reported posterior.
+
+    Explicit argument wins, then ``inference_role`` on the InferenceData or
+    posterior attrs. A missing or unrecognized label is ``final``, so a
+    saved Pathfinder, Laplace, or VI fit is held to the quality check.
+
+    Parameters
+    ----------
+    idata : Any
+        ArviZ InferenceData or DataTree.
+    inference_role : str, optional
+        ``init`` or ``final``.
+
+    Returns
+    -------
+    str
+        ``init`` or ``final``.
+    """
+    raw = inference_role
+    if raw is None or not str(raw).strip():
+        for obj in (idata, getattr(idata, "posterior", None)):
+            found = _attr_get(obj, "inference_role")
+            if found:
+                raw = found
+                break
+    if raw is None or not str(raw).strip():
+        return "final"
+    key = " ".join(str(raw).strip().lower().replace("_", " ").replace("-", " ").split())
+    if key in _INIT_ROLES:
+        return "init"
+    return "final"
+
+
+def _log_importance_ratios(idata: Any) -> Optional[np.ndarray]:
+    """Read ``sample_stats.log_importance_ratio`` when it is present.
+
+    The array is ``log p(θ|y) − log q(θ)``, one value per draw. It is not
+    a pointwise log likelihood.
+    """
+    sample_stats = getattr(idata, "sample_stats", None)
+    data_vars = getattr(sample_stats, "data_vars", None) if sample_stats is not None else None
+    if data_vars is None:
+        return None
+    name = next((n for n in _RATIO_NAMES if n in data_vars), None)
+    if name is None:
+        return None
+    return np.asarray(sample_stats[name].values, dtype=float).ravel()
 
 
 def _n_chains(idata: Any) -> int:
@@ -320,6 +375,20 @@ def check_convergence(
     method_label = resolve_inference_method(idata, inference_method)
     n_chains = _n_chains(idata)
     divergences = _divergence_block(idata)
+    if method_label in _APPROX_METHODS and not divergences.get("recorded"):
+        # Pathfinder, Laplace, and VI have no Hamiltonian trajectory. The
+        # approximation-quality block in generate_report is their gate.
+        divergences = {
+            "recorded": False,
+            "applicable": False,
+            "count": None,
+            "pct": None,
+            "ok": True,
+            "message": (
+                f"Divergences do not apply to {method_label}. "
+                "Approximation quality is checked separately."
+            ),
+        }
     if logger is not None and method_label not in _APPROX_METHODS and n_chains < MIN_NUTS_CHAINS:
         logger.info(
             "ESS chain floor failed: inference_method=%s n_chains=%s",
@@ -565,6 +634,10 @@ def generate_report(
     *,
     logger: Optional[logging.Logger] = None,
     inference_method: Optional[str] = None,
+    inference_role: Optional[str] = None,
+    log_ratios: Optional[np.ndarray] = None,
+    approximation_draws: Optional[np.ndarray] = None,
+    reference_draws: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Full diagnostics report from InferenceData.
 
@@ -576,18 +649,40 @@ def generate_report(
         Injected logger.
     inference_method : str, optional
         Sampler label forwarded to ``check_convergence``.
+    inference_role : str, optional
+        ``init`` or ``final``. See ``resolve_inference_role``.
+    log_ratios : ndarray, optional
+        Importance log-ratios. Overrides ``sample_stats.log_importance_ratio``.
+    approximation_draws : ndarray, optional
+        Named-estimand draws from a final approximation, used only when
+        ratios are absent.
+    reference_draws : ndarray, optional
+        Matching NUTS draws for that estimand.
 
     Returns
     -------
     Dict[str, Any]
-        ``convergence``, ``loo``, ``posterior_predictive``, ``overall``.
+        ``convergence``, ``loo``, ``posterior_predictive``,
+        ``approximation_quality``, ``overall``.
     """
+    method_label = resolve_inference_method(idata, inference_method)
+    role_label = resolve_inference_role(idata, inference_role)
+    ratios = log_ratios if log_ratios is not None else _log_importance_ratios(idata)
+    quality = assess_approximation(
+        method_label,
+        role=role_label,
+        log_ratios=ratios,
+        approximation_draws=approximation_draws,
+        reference_draws=reference_draws,
+        logger=logger,
+    )
     report: Dict[str, Any] = {
         "convergence": check_convergence(
             idata, logger=logger, inference_method=inference_method
         ),
         "loo": check_loo(idata, logger=logger),
         "posterior_predictive": check_posterior_predictive(idata),
+        "approximation_quality": quality,
     }
     issues: List[str] = []
     if not report["convergence"]["all_ok"]:
@@ -602,6 +697,18 @@ def generate_report(
         if n_nf:
             parts.append(f"{n_nf} observation(s) with non-finite Pareto k")
         issues.append("; ".join(parts) if parts else "influential observations in LOO")
+    if quality.get("required") and not quality.get("ok", False):
+        issues.append(
+            "Approximation quality failed — Pathfinder, Laplace, or VI is the "
+            "reported posterior without a passing Pareto-k check on the "
+            "importance ratios. This is not the NUTS chain floor and not "
+            "LOO Pareto-k."
+        )
+    if method_label in _APPROX_METHODS and role_label == "init":
+        issues.append(
+            "These draws are an initialization, not the posterior. Diagnose "
+            "and interpret the NUTS fit they started."
+        )
     if not report["posterior_predictive"]["available"]:
         issues.append("No posterior predictive checks available")
     report["overall"] = {
@@ -628,6 +735,19 @@ def main() -> None:
             "Defaults to the inference_method attr on InferenceData, else nuts."
         ),
     )
+    parser.add_argument(
+        "--role",
+        default=None,
+        help=(
+            "init or final. Defaults to the inference_role attr, else final. "
+            "final Pathfinder/Laplace/VI requires approximation-quality diagnostics."
+        ),
+    )
+    parser.add_argument(
+        "--log-ratios",
+        default=None,
+        help="Optional .npy of log p(theta|y) - log q(theta), one value per draw.",
+    )
     args = parser.parse_args()
 
     try:
@@ -636,7 +756,20 @@ def main() -> None:
         sys.stdout.write(json.dumps({"error": f"Could not load InferenceData: {exc}"}))
         sys.exit(1)
 
-    report = generate_report(idata, inference_method=args.method)
+    ratios = None
+    if args.log_ratios:
+        try:
+            ratios = np.load(args.log_ratios)
+        except Exception as exc:
+            sys.stdout.write(json.dumps({"error": f"Could not load log ratios: {exc}"}))
+            sys.exit(1)
+
+    report = generate_report(
+        idata,
+        inference_method=args.method,
+        inference_role=args.role,
+        log_ratios=ratios,
+    )
     output = json.dumps(report, indent=2, default=json_default)
     if args.output:
         Path(args.output).write_text(output, encoding="utf-8")

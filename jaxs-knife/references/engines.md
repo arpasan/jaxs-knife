@@ -42,7 +42,7 @@ NumPyro is optional when plates help. Override the classic 8-schools HalfCauchy 
 
 - Transpile Stan → XLA.
 - Treat BridgeStan + JAX callbacks as a `jit`/`gpu` Stan path (grads stay C++).
-- Report Pathfinder / Laplace as the posterior unless the user asked for an approximation.
+- Report Pathfinder / Laplace / VI as the posterior unless the user asked for an approximation. When they are the reported posterior, the approximation-quality check in [diagnostics.md](diagnostics.md) is required. Init-only Pathfinder is not the posterior. The NUTS chain-floor exemption does not replace that check.
 - Rewrite a Stan-shaped GLM in NumPyro without a reason the Stan language cannot express.
 - Likelihood-free / simulation-based inference (no tractable likelihood).
 
@@ -69,6 +69,7 @@ Pass feature and group names into ArviZ (`coords` / `dims` on `from_cmdstanpy` /
 | PSIS-LOO | `log_likelihood` from GQ / `vmap` — not `_lupdf` |
 | `calibration_check.py` | `posterior_predictive` **and** `observed_data` |
 | `psense_summary` | `log_likelihood` and `log_prior` |
+| Approximation quality | `sample_stats.log_importance_ratio` (`log p − log q`) when Pathfinder, Laplace, or VI is the reported posterior |
 
 BlackJAX exposes `NUTSInfo.is_divergent`. Store it as `diverging` (`from_blackjax` renames `is_divergent` / `divergent`). Omit `sample_stats` and diagnose records **unknown**, not zero divergences.
 

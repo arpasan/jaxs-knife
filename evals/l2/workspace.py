@@ -33,9 +33,14 @@ def load_pack(pack_id: str) -> Dict[str, Any]:
     """
     pack_dir = (PACKS / pack_id).resolve()
     meta_path = pack_dir / "meta.json"
-    if not meta_path.is_file():
+    pack_path = pack_dir / "pack.json"
+    if meta_path.is_file():
+        source = meta_path
+    elif pack_path.is_file():
+        source = pack_path
+    else:
         raise FileNotFoundError(f"unknown pack: {pack_id}")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(meta, dict):
         raise ValueError(f"invalid meta.json in {pack_id}")
     meta["pack_dir"] = pack_dir
@@ -120,6 +125,12 @@ def pack_truth(pack_id: str) -> Mapping[str, float] | None:
     Mapping[str, float] | None
         Parameter name → true value.
     """
+    sealed = REPO_ROOT / ".local" / "cycle2-sealed" / pack_id / "meta.json"
+    if sealed.is_file():
+        sealed_meta = json.loads(sealed.read_text(encoding="utf-8"))
+        truth = sealed_meta.get("generating") or sealed_meta.get("truth")
+        if isinstance(truth, dict):
+            return {str(k): float(v) for k, v in truth.items()}
     meta = load_pack(pack_id)
     truth = meta.get("truth")
     if truth is None:

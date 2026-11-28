@@ -24,7 +24,7 @@ When the PPC misses the data, pick the repair from the **observed** misfit, then
 |---|---|
 | Tails too light | Student-t / heavier residual |
 | Counts overdispersed | If rows have unequal exposure (person-years, area, trials), put `log(exposure)` in the mean first. Only then `neg_binomial_2` |
-| Groups ignored | Hierarchy (non-centered if weakly identified) |
+| Groups ignored | Hierarchy. Centered or non-centered by the variance comparison ([hierarchical.md](hierarchical.md)) |
 | Mean systematically off | Likelihood family or link |
 | Mixture / labels unstable | [mixtures.md](mixtures.md) |
 | Slope attenuated; PPC still fine | Predictor measured with error ([observation.md](observation.md)) |
@@ -32,6 +32,19 @@ When the PPC misses the data, pick the repair from the **observed** misfit, then
 | Recorded support stops short of almost all replicated extrema | Reporting limit / censoring: tail probability, then refit. Not MAR imputation and not a limitations footnote ([observation.md](observation.md)) |
 
 Do not stack three likelihood changes in one refit.
+
+## Time-ordered and lagged outcomes
+
+If the observation model uses a lag (`y_t` depends on earlier outcomes, an AR term, or a state fed by the previous outcome), an i.i.d. replicate is the wrong PPC. It draws each row from a distribution that does not carry the dependence the model claims. A group index on time is not this model ([hierarchical.md](hierarchical.md)).
+
+Two replications that do use the lag answer different questions. `lagged_replication_kind` only names which one you computed.
+
+- **One-step (conditional).** `y_rep,t` is drawn given the observed history. Each step is reset to the real past. This checks the conditional distribution a one-step decision needs, when that history will be observed. It can look excellent while the fitted dynamics cannot sustain a series, because the replicate never has to live with its own errors.
+- **Sequential (joint).** Draw the first state from the initial condition, then feed replicated lags forward. This is the check of consequential temporal dependence: autocorrelation, volatility, drift, paths that explode. Use it when the estimand is a multi-step path, a horizon, or whether the series looks like the data.
+
+A replicate that both conditions on the observed lag and replaces it is not a defined PPC (`ambiguous`). State which one you computed. The estimand chooses. Sequential is not a default for a one-step decision, and one-step is not a check of the joint series.
+
+Leave-future-out, not row-wise PSIS-LOO, is the predictive score for a time-ordered decision. See [model-comparison.md](model-comparison.md).
 
 ## Predict at new X
 

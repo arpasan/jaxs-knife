@@ -5,16 +5,12 @@
     "prompt.md",
     "data.csv"
   ],
-  "truth": {
-    "q95": 9.212418
-  },
   "aliases": {
-    "q95": [
-      "q95",
-      "q_95",
-      "p95",
-      "quantile_95",
-      "y_q95"
+    "rate": [
+      "rate",
+      "lambda",
+      "lam",
+      "failure_rate"
     ]
   }
 }

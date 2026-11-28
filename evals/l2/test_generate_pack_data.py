@@ -46,7 +46,7 @@ def test_k1_single_normal_misses_em_covers() -> None:
     assert check_k1() is True
 
 
-def test_j1_gaussian_q95_misses_lognormal_covers() -> None:
+def test_j1_public_table_is_the_pump_exposure() -> None:
     assert check_j1() is True
 
 

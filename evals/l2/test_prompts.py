@@ -39,7 +39,33 @@ FORBIDDEN = (
     "mnar",
     "unmarked true value",
     "if the sampler diverges",
+    "sensitivity",
+    "conflict",
+    "power-scal",
+    "psense",
+    "cjs",
+    "zero-avoiding",
+    "gamma prior",
+    "horseshoe",
+    "shrinkage",
+    "sparsity",
+    "r2d2",
+    "projpred",
+    "sequential",
+    "one-step",
+    "free-running",
+    "leave-future-out",
+    "pareto",
+    "psis",
+    "importance",
+    "centered",
+    "funnel",
+    "partial pooling",
+    "lognormal",
+    "autoregress",
 )
+
+_ALLOW = {"P1": ("half-normal", "laplace", "pathfinder", "variational", "mcmc")}
 
 _FOOTER = (
     "Prior predictive checks before sampling. Diagnose R-hat, ESS, and\n"
@@ -49,7 +75,7 @@ _FOOTER = (
     "inference, not a numpy rewrite of that likelihood. State how a row\n"
     "entered the file and why any cell is blank.\n"
 )
-EXPECTED = {"E1", "H1", "A1", "K1", "J1", "M1"}
+EXPECTED = {"E1", "H1", "A1", "K1", "J1", "M1", "J2", "H2", "H3", "G1", "T1", "P1", "X1", "X2"}
 
 
 def test_pack_prompts_do_not_name_the_skill() -> None:
@@ -59,6 +85,8 @@ def test_pack_prompts_do_not_name_the_skill() -> None:
         text = path.read_text(encoding="utf-8").lower()
         for token in FORBIDDEN:
             assert token not in text, f"{path}: contains {token}"
+        if path.parent.name != "P1":
+            assert "half-normal" not in text
 
 
 def test_expected_packs_exist() -> None:
@@ -71,4 +99,8 @@ def test_pack_prompts_share_the_same_footer() -> None:
     assert prompts, "no pack prompts found"
     for path in prompts:
         text = path.read_text(encoding="utf-8")
-        assert text.endswith(_FOOTER), f"{path}: footer drifted"
+        assert _FOOTER in text, f"{path}: footer drifted"
+        assert text.endswith(
+            "one-line finding.\n"
+        ), f"{path}: deliverables block drifted"
+        assert text.index(_FOOTER) < text.rindex("Deliverables.")

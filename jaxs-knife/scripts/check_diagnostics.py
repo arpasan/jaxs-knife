@@ -55,7 +55,8 @@ def _rate_convergence(conv: Optional[Dict[str, Any]]) -> Tuple[str, List[str]]:
         issues.extend(ess_b.get("problematic_params", []))
     if not ess_t.get("ok", True):
         issues.extend(ess_t.get("problematic_params", []))
-    if not div.get("ok", True):
+    div_unknown = div.get("recorded") is False and div.get("applicable", True) is not False
+    if not div.get("ok", True) or div_unknown:
         if div.get("recorded") is False:
             issues.append("divergences=unknown")
         else:
@@ -72,7 +73,7 @@ def _rate_convergence(conv: Optional[Dict[str, Any]]) -> Tuple[str, List[str]]:
     div_pct = 0.0 if div_pct is None else div_pct
     rhat_max = rhat.get("max") if rhat else None
 
-    if div.get("recorded") is False:
+    if div_unknown:
         rating = "poor"
     elif n_div > 0 and div_pct > DIVERGENCE_FAIR * 100:
         rating = "poor"
@@ -164,23 +165,55 @@ def _rate_calibration(cal: Dict[str, Any]) -> Tuple[str, str]:
     return "poor", diagnosis
 
 
-def _rate_psense(ps: Dict[str, Any]) -> Tuple[str, List[str]]:
-    """Return (rating, flagged_params) for prior sensitivity."""
+def _cjs_float(value: Any) -> Optional[float]:
+    """Coerce one CJS entry. Missing, junk, or non-finite is None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _rate_psense(ps: Dict[str, Any]) -> Tuple[str, List[str], List[str], List[str]]:
+    """Return (rating, flagged, conflict, unknown) for prior sensitivity.
+
+    Conflict is both prior and likelihood CJS above 0.05, the
+    ``psense_summary`` "potential prior-data conflict" cell. A parameter
+    with a missing or non-finite prior or likelihood CJS is unknown, and
+    any unknown parameter makes the rating ``unknown``, not robust.
+    """
     if not ps:
-        return "not computed", []
+        return "not computed", [], [], []
     flagged: List[str] = []
+    conflict: List[str] = []
+    unknown: List[str] = []
     max_prior_cjs = 0.0
     for param, vals in ps.items():
-        if isinstance(vals, dict):
-            prior = float(vals.get("prior", 0.0))
+        if not isinstance(vals, dict):
+            unknown.append(str(param))
+            continue
+        prior = _cjs_float(vals.get("prior"))
+        likelihood = _cjs_float(vals.get("likelihood"))
+        if prior is None or likelihood is None:
+            unknown.append(str(param))
+        if prior is not None:
             max_prior_cjs = max(max_prior_cjs, prior)
             if prior > PSENSE_FAIR:
-                flagged.append(param)
+                flagged.append(str(param))
+        if prior is not None and likelihood is not None:
+            if prior > PSENSE_OK and likelihood > PSENSE_OK:
+                conflict.append(str(param))
+    if unknown:
+        return "unknown", flagged, conflict, unknown
     if max_prior_cjs <= PSENSE_OK:
-        return "low sensitivity", flagged
+        return "low sensitivity", flagged, conflict, unknown
     if max_prior_cjs <= PSENSE_FAIR:
-        return "moderate sensitivity", flagged
-    return "strong sensitivity", flagged
+        return "moderate sensitivity", flagged, conflict, unknown
+    return "strong sensitivity", flagged, conflict, unknown
 
 
 def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
@@ -188,7 +221,14 @@ def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
     summary: Dict[str, str] = {}
     if "convergence" in report:
         rating = report["convergence"]["rating"]
-        if rating == "excellent":
+        approx = report["convergence"].get("inference_method") in {"pathfinder", "laplace", "vi"}
+        if rating == "excellent" and approx:
+            summary["convergence"] = (
+                "R-hat and ESS pass on the approximation draws. Divergence and "
+                "chain-floor gates do not apply; approximation quality is a "
+                "separate check."
+            )
+        elif rating == "excellent":
             summary["convergence"] = (
                 "All convergence diagnostics passed "
                 "(R-hat ≤ 1.01, ESS adequate, no divergences)."
@@ -235,6 +275,13 @@ def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
         summary["psense"] = (
             f"Prior sensitivity: {report['psense']['rating']} (flagged: {flagged})."
         )
+        conflict = report["psense"].get("conflict_params") or []
+        if conflict:
+            names = ", ".join(str(name) for name in conflict)
+            summary["psense"] += (
+                f" Potential prior–likelihood conflict on {names}. "
+                "A regular posterior does not clear it."
+            )
     return summary
 
 
@@ -261,11 +308,14 @@ def check_diagnostics(
     """
     report: Dict[str, Any] = {}
     if diagnostics is not None:
-        conv_rating, conv_issues = _rate_convergence(diagnostics.get("convergence", {}))
+        conv_in = diagnostics.get("convergence", {})
+        conv_rating, conv_issues = _rate_convergence(conv_in)
         report["convergence"] = {
             "rating": conv_rating,
             "problematic_params": conv_issues,
         }
+        if isinstance(conv_in, dict) and conv_in.get("inference_method"):
+            report["convergence"]["inference_method"] = str(conv_in["inference_method"])
         loo_in = diagnostics.get("loo", {})
         report["loo"] = {
             "rating": _rate_loo(loo_in),
@@ -273,23 +323,46 @@ def check_diagnostics(
         }
         ppc = diagnostics.get("posterior_predictive", {})
         report["posterior_predictive"] = {"available": bool(ppc.get("available", False))}
+        quality = diagnostics.get("approximation_quality")
+        if isinstance(quality, dict):
+            report["approximation_quality"] = quality
     if calibration is not None:
         cal_rating, cal_diagnosis = _rate_calibration(calibration)
         report["calibration"] = {"rating": cal_rating, "diagnosis": cal_diagnosis}
     if psense is not None:
-        ps_rating, ps_flagged = _rate_psense(psense)
-        report["psense"] = {"rating": ps_rating, "flagged_params": ps_flagged}
+        ps_rating, ps_flagged, ps_conflict, ps_unknown = _rate_psense(psense)
+        report["psense"] = {
+            "rating": ps_rating,
+            "flagged_params": ps_flagged,
+            "conflict_params": ps_conflict,
+            "unknown_params": ps_unknown,
+        }
     report["summary"] = _build_summary(report)
     return report
 
 
-def suggest_next_steps(report: Dict[str, Any]) -> List[str]:
+def _psense_not_computed(report: Dict[str, Any]) -> bool:
+    """True when power-scaling was not supplied or did not produce CJS values."""
+    rating = report.get("psense", {}).get("rating", "not computed")
+    return rating in (None, "not computed", "unknown")
+
+
+def suggest_next_steps(
+    report: Dict[str, Any],
+    *,
+    informative_prior: Optional[bool] = None,
+) -> List[str]:
     """Ordered next steps. Most-critical issues first.
 
     Parameters
     ----------
     report : dict
         Output of ``check_diagnostics``.
+    informative_prior : bool, optional
+        True when the prior was built to compete with the likelihood
+        (stated quantiles, an expert distribution, or a scale tight
+        relative to the sampling variance). This is not a match on the
+        words in a prompt. None leaves the trigger to the analyst.
 
     Returns
     -------
@@ -318,10 +391,14 @@ def suggest_next_steps(report: Dict[str, Any]) -> List[str]:
             )
         elif has_divergences:
             steps.append(
-                "Divergences detected — reparameterize first (non-centered hierarchical "
-                "scales; constrained decls or explicit Jacobian; Gamma/Exponential "
-                "instead of HalfCauchy on scales). Then raise adapt_delta / target_accept "
-                "to 0.95–0.99. Do not interpret until divergences are gone."
+                "Divergences detected — choose centered or non-centered from the "
+                "within-group vs. between-group variance (hierarchical.md); use "
+                "constrained declarations or an explicit Jacobian; with only a few "
+                "groups, check whether the group-level scale prior should be "
+                "zero-avoiding on scientific grounds (priors.md), not as a way to "
+                "silence the sampler. Raise adapt_delta / target_accept to "
+                "0.95–0.99 only if divergences are about 1% or less; above that, "
+                "fix the geometry. Do not interpret until divergences are gone."
             )
         if named_params:
             preview = ", ".join(named_params[:3])
@@ -390,12 +467,49 @@ def suggest_next_steps(report: Dict[str, Any]) -> List[str]:
             "vmap the observation model (JAX). Do not rewrite the likelihood in numpy."
         )
 
+    quality = report.get("approximation_quality") or {}
+    if quality.get("required") and not quality.get("ok", False):
+        steps.append(
+            "Approximation used as the reported posterior failed its quality "
+            f"check ({quality.get('diagnostic', 'missing')}). This is not the "
+            "NUTS chain floor and not LOO Pareto-k. Store "
+            "sample_stats.log_importance_ratio (log p minus log q, paired per "
+            "draw, same coordinates, draws from q before any resampling). If a "
+            "NUTS fit that passed its own gates exists, report that fit instead. "
+            "Do not report the approximation as the posterior."
+        )
+    elif quality.get("investigate"):
+        steps.append(
+            "Importance-ratio Pareto-k is above 0.5 but within the "
+            "sample-size threshold. Investigate before treating the "
+            "approximation as the posterior. This is not LOO Pareto-k."
+        )
+
     ps = report.get("psense", {})
-    if ps.get("rating") == "strong sensitivity":
+    conflict = ps.get("conflict_params") or []
+    unknown = ps.get("unknown_params") or []
+    if unknown:
+        names = ", ".join(str(name) for name in unknown)
+        steps.append(
+            f"Power-scaling CJS is missing or non-finite for {names}. That is "
+            "unknown sensitivity, not robustness. Recompute with log_prior and "
+            "log_likelihood on the InferenceData, or report a weaker-prior refit."
+        )
+    if conflict:
+        names = ", ".join(str(name) for name in conflict)
+        steps.append(
+            f"Potential prior–likelihood conflict on {names}. The posterior can look "
+            "regular and still be a compromise between a prior and a likelihood "
+            "that disagree. Report the posterior under the informative prior "
+            "and under a weaker prior that still rules out nonsense. Do not "
+            "loosen an elicited prior only to clear the flag."
+        )
+    elif ps.get("rating") == "strong sensitivity":
         flagged = ", ".join(ps.get("flagged_params", []))
         steps.append(
-            f"Strong prior sensitivity on {flagged} — justify the prior or widen "
-            "it and refit. Report both versions if the conclusion changes."
+            f"Strong prior sensitivity on {flagged}. If the prior is elicited "
+            "or otherwise informative, keep it and report a weaker-prior refit "
+            "beside it. Do not loosen it only to shrink the CJS."
         )
     elif ps.get("rating") == "moderate sensitivity":
         flagged = ", ".join(ps.get("flagged_params", []))
@@ -403,15 +517,31 @@ def suggest_next_steps(report: Dict[str, Any]) -> List[str]:
             f"Moderate prior sensitivity on {flagged} — note in the report."
         )
 
-    if not steps:
+    if informative_prior is True and _psense_not_computed(report):
+        steps.append(
+            "An informative or elicited prior is in the model. Do not interpret "
+            "the posterior as prior-robust: a clean convergence report does not "
+            "show that the prior and the likelihood agree. Run power-scaling or "
+            "a weaker-prior refit on the named estimand and report both if it "
+            "moves. Do not loosen an elicited prior only to clear the flag."
+        )
+    elif not steps:
         steps.append(
             "All diagnostics are within acceptable bounds — proceed to "
             "interpretation. Use probability language; document assumptions."
         )
         if report.get("psense", {}).get("rating") == "not computed":
             steps.append(
-                "Consider power-scaling sensitivity (psense_summary) before "
-                "publication if conclusions are decision-relevant."
+                "Power-scaling was not computed. Run it when the prior is "
+                "informative or elicited, and when a conclusion would change "
+                "a decision. A clean posterior is not that check. Matching "
+                "the words in a prompt is not the trigger."
+            )
+        elif informative_prior is False:
+            steps.append(
+                "The prior was marked weakly informative. Still run sensitivity "
+                "if a conclusion would change under another prior that rules "
+                "out nonsense."
             )
     return steps
 
@@ -435,6 +565,15 @@ def main() -> None:
     parser.add_argument("--calibration", default=None)
     parser.add_argument("--psense", default=None)
     parser.add_argument("--output", default=None)
+    parser.add_argument(
+        "--informative-prior",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Prior competes with the likelihood. Not a match on prompt words. "
+            "Requires a sensitivity result before a clean bill of health."
+        ),
+    )
     args = parser.parse_args()
 
     diagnostics = _load_optional(args.diagnostics)
@@ -449,7 +588,10 @@ def main() -> None:
         calibration=_load_optional(args.calibration),
         psense=_load_optional(args.psense),
     )
-    report["next_steps"] = suggest_next_steps(report)
+    report["next_steps"] = suggest_next_steps(
+        report,
+        informative_prior=args.informative_prior,
+    )
     output = json.dumps(report, indent=2)
     if args.output:
         Path(args.output).write_text(output, encoding="utf-8")

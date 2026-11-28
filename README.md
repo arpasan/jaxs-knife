@@ -22,7 +22,7 @@ the [Agent Skills spec](https://agentskills.io/specification).
    works; otherwise CmdStanPy; BlackJAX on a JAX log-density)
 6. Convergence diagnostics (R-hat, ESS, divergences, energy, treedepth)
 7. Model criticism (PPC in generated quantities or `vmap`, PSIS-LOO, calibration)
-8. Prior sensitivity when conclusions are decision-relevant
+8. Prior sensitivity when a prior is informative or elicited, and when a conclusion would change a decision
 9. Model comparison (PSIS-LOO, stacking)
 10. A canonical `<slug>/report.md` whose ratings are computed from
     diagnostics, not asserted

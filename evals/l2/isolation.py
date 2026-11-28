@@ -12,6 +12,10 @@ FORBIDDEN_NAMES: FrozenSet[str] = frozenset(
         "truth.json",
         "gold.json",
         "meta.json",
+        "oracle.json",
+        "y_test.csv",
+        "y_future.csv",
+        "FREEZE_MANIFEST.json",
     }
 )
 

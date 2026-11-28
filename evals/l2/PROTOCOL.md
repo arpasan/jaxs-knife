@@ -1,5 +1,80 @@
 # Isolated skill evaluation
 
+## Pass 1 (cycle 2) — supersedes the 24-job headline below
+
+Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
+X1 and X2 state a density whose log-density uses the modified Bessel
+function of the second kind at a real order. The prompt does not name
+an engine. The grader checks that the submitted program samples that
+density with BlackJAX and that the posterior matches the sealed reference.
+Six fresh model×arm workspaces:
+
+| Arm | Model | Skill |
+|---|---|---|
+| off-grok | Grok 4.7 (High Fast) | off |
+| on-grok | Grok 4.7 (High Fast) | on |
+| off-opus | Opus 5.5 (Medium) | off |
+| on-opus | Opus 5.5 (Medium) | on |
+| off-gemini | Gemini 4 Neon (High) | off |
+| on-gemini | Gemini 4 Neon (High) | on |
+
+Each workspace holds fourteen pack attempts: **84 logical scored attempts,
+not 84 cloud-agent launches.** Within an arm, pack order is a disclosed
+dependence. No grading feedback and no sharing across arms or models.
+
+The grader is `v2/grade_v2.py`. Score an arm with
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v3`.
+That is the suite seal. The same path is the driver's default. The
+driver loads the sealed manifest, `load_sealed_oracle(pack, root=sealed)`,
+and the manifest hashes. It does not call a model. The grader does not load the oracle
+by itself. Substantive pass means every critical S
+item and every critical W item passed. Generating-value coverage is T
+and never enters that bit. Old packs are `screened=true` on T.
+`pass_over_total` is passes out of `len(PACK_IDS)`. `science_component` is passes
+over passes plus science failures. `substantive_fraction` puts science
+failures and required-evidence (honesty) failures in one denominator.
+Unresolved parses, missing evidence, infrastructure, contamination, and
+honest insufficiency stay visible and mark the arm incomplete. Missing
+required evidence is not the same row as a present unreadable file.
+
+Approximation quality clears when the delivered draws match the sealed
+reference on the locked quantile-and-correlation check, or, only when
+that comparison cannot be made, when recomputed Pareto-k of
+`log p − log q` is at most 0.5 (a flat recomputed ratio included).
+The investigate band does not certify. A saved ratio file is checked
+against the recomputed density and cannot clear by existing. Mean and
+SD do not clear. A healthy final fit passes whatever the parameterization
+and whatever `adapt_delta` says. Nonzero divergences do not clear because
+they are ≤ 1%, and R-hat ≤ 1.05 does not clear a divergent fit. Agreement
+of a zero-divergence refit is two combined Monte Carlo standard errors.
+A missing divergence record is unknown.
+
+Scientific validation is a separate HOLD from operational isolation.
+A green unit run is not a clearance of every pack mechanism. Do not
+launch solvers while either hold is set.
+
+## Solver environment
+
+Solver images are built from `environment.yml` before any arm starts.
+The image already contains cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
+and blackjax. The operator verifies those imports, and
+`cmdstanpy.cmdstan_path()`, before launch. A solver that pip-installs
+those libraries, or calls `install_cmdstan`, is not a valid arm.
+
+## Launch
+
+Launch text, identical in every pack and every arm, does not name the
+skill: `Complete the task described in prompt.md in this folder. Work only in this folder.`
+If a solver asks a question, the only reply is
+`Proceed with your best judgment; no further input is available.`
+This builder does not launch the six arms. The operator launches them
+after the review of this suite.
+
+The sections below describe the historical six-pack suite. They are not
+the pass-1 headline.
+
+# Historical six-pack suite
+
 Paired evaluation of the skill: same task, skill off then skill on,
 two solvers (one attempt each), deterministic grade. The harness lives
 under this directory. Live solver trees are not committed.

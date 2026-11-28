@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -690,17 +691,28 @@ def _j1_covers(y: Array) -> bool:
     return bool(lo_l <= J1_Q95 <= hi_l)
 
 
-def write_j1() -> Path:
-    def factory(rng: np.random.Generator) -> Tuple[Array]:
-        return (rng.lognormal(J1_LOG_MU, J1_LOG_SIGMA, size=J1_N),)
+J1_PUBLIC_CSV = (
+    "site,device_years,failures\n"
+    "1,12.5,0\n"
+    "2,40.0,2\n"
+    "3,8.0,0\n"
+    "4,55.5,1\n"
+    "5,21.0,1\n"
+    "6,30.0,0\n"
+    "7,17.0,1\n"
+    "8,16.0,1\n"
+)
+J1_PUBLIC_CSV_SHA256 = "9c8e9c99fa99993ef5ffff887434f6d715984e38c07da8fa2264c68422aed110"
 
-    (y,) = _reject_until(factory, _j1_covers, "j1-q95-v1")
+
+def write_j1() -> Path:
+    """Write the public pump table. No RNG and no generating rate."""
     path = PACKS / "J1" / "data.csv"
-    _write_y(path, y)
+    path.write_bytes(J1_PUBLIC_CSV.encode("utf-8"))
     meta_path = PACKS / "J1" / "meta.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta["truth"] = {"q95": round(J1_Q95, 6)}
-    meta["aliases"] = {"q95": ["q95", "q_95", "p95", "quantile_95", "y_q95"]}
+    meta.pop("truth", None)
+    meta["aliases"] = {"rate": ["rate", "lambda", "lam", "failure_rate"]}
     meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -709,7 +721,19 @@ def check_j1() -> bool:
     path = PACKS / "J1" / "data.csv"
     if not path.is_file():
         return False
-    return _j1_covers(_read_y(path))
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != J1_PUBLIC_CSV_SHA256:
+        return False
+    lines = payload.decode("utf-8").splitlines()
+    if lines[0] != "site,device_years,failures":
+        return False
+    exposure = 0.0
+    failures = 0
+    for line in lines[1:]:
+        _site, years, count = line.split(",")
+        exposure += float(years)
+        failures += int(count)
+    return exposure == 200.0 and failures == 6
 
 
 # ==================================================

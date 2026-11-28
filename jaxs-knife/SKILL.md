@@ -9,7 +9,8 @@ description: >
   fits, JAX logdensity_fn / BlackJAX NUTS, hierarchical or funnel geometry,
   partial pooling, measurement error, truncation, censoring, missing data, imperfect assays,
   divergences, R-hat, ESS, PSIS-LOO, ELPD, stacking, prior
-  predictive checks, or a Bayesian report.md. Do not use for PyMC-only models,
+  predictive checks, lagged outcomes, many predictors, Pathfinder or Laplace
+  reported as the posterior, or a Bayesian report.md. Do not use for PyMC-only models,
   causal identification / DAGs /
   DiD / RDD, or simulation-based inference / BayesFlow.
 license: MIT
@@ -24,14 +25,14 @@ Stan when you can. JAX when you must.
 Every analysis follows this sequence. Do not skip criticism.
 
 1. **Formulate** — Generative story first. Driving question first. Bayes is optional if counting suffices. How did a row get into the file, and why is a cell blank? [references/observation.md](references/observation.md).
-2. **Specify priors** — [references/priors.md](references/priors.md). Weakly informative. Never `normal(0, 1000)`. Justify every prior. Do not center on a selected slice. Stated quantiles and support are the prior when that is the knowledge.
+2. **Specify priors** — [references/priors.md](references/priors.md). Weakly informative. Never `normal(0, 1000)`. Justify every prior. Do not center on a selected slice. Stated quantiles and support are the prior when that is the knowledge. Many slopes: a joint or shrinkage prior, not a stack of independent `normal(0, 2.5)`.
 3. **Implement** — Pick an engine ([references/engines.md](references/engines.md)), then write the model.
 4. **Prior predictive** — Before MCMC. If prior-predictive draws are scientifically implausible, fix priors first.
 5. **Fake-data recovery** — Simulate from *this* model at known values, fit, and confirm the named estimand is in the **reported** interval. The recovery fit must pass the same diagnose gates. One recovery is not coverage. Recovery cannot bless the observation model. Only then fit the real data.
 6. **Inference** — Sample; save draws immediately.
 7. **Diagnose** — [references/diagnostics.md](references/diagnostics.md). Refuse to interpret a bad geometry.
-8. **Criticize** — [references/model-criticism.md](references/model-criticism.md). PPC in generated quantities (Stan) or `vmap` (JAX). Decision functionals too. Binary/count y: bar/rootogram or calibration plot; not KDE or LOO-PIT. If criticism names another observation rule, that program is the next fit, not a limitations sentence.
-9. **Sensitivity** — [references/sensitivity.md](references/sensitivity.md) when conclusions are decision-relevant.
+8. **Criticize** — [references/model-criticism.md](references/model-criticism.md). PPC in generated quantities (Stan) or `vmap` (JAX). Decision functionals too. Binary/count y: bar/rootogram or calibration plot; not KDE or LOO-PIT. Lagged outcomes: sequential PPC when the estimand is the series, not an i.i.d. or one-step replicate. If criticism names another observation rule, that program is the next fit, not a limitations sentence.
+9. **Sensitivity** — [references/sensitivity.md](references/sensitivity.md) when a prior is informative or elicited, and when a conclusion would change a decision. A clean posterior does not show that the prior and the likelihood agree.
 10. **Compare** — [references/model-comparison.md](references/model-comparison.md) if two or more models. PSIS-LOO over WAIC.
 11. **Report** — `<slug>/report.md` from [references/reporting.md](references/reporting.md). Ratings from `scripts/check_diagnostics.py`, not asserted.
 
@@ -43,8 +44,9 @@ Do not transpile Stan to XLA. Do not treat BridgeStan host-callbacks as a JIT/GP
 |---|---|
 | Likelihood is Stan-shaped; hierarchical GLM; need GQ + `diagnose()`; CPU NUTS; CSV reproducibility | Write Stan. Sample with **nutpie[stan]** if BridgeStan works, else **CmdStanPy NUTS**. Convert to ArviZ. |
 | GPU density, SVI, custom MCMC, or a density Stan cannot express | Write a JAX log-density **like Stan** (constrain, Jacobian, logp, `vmap` GQ) + **BlackJAX**. NumPyro only if plates help. |
+| Log density uses a modified Bessel function at an order that is not a fixed integer | JAX log-density + **BlackJAX**. Stan `modified_bessel_first_kind` and `modified_bessel_second_kind` take an integer order and are not this density. `jax.scipy.special.iv` is the real-order first kind. For non-integer ν, `K_ν(z) = π/2 * (I_{-ν}(z) - I_ν(z)) / sin(πν)`. |
 | Same science, two engines | Use Stan MCMC as a reference computation; JAX as the other. Compare in ArviZ. Do not require bit-identical posteriors. |
-| Difficult posterior geometry / slow warmup | Pathfinder or nutpie low-rank+diag mass matrix, **then NUTS**. Label Pathfinder/Laplace as approximations. |
+| Difficult posterior geometry / slow warmup | Pathfinder or nutpie low-rank+diag mass matrix, **then NUTS**. A reported Pathfinder, Laplace, or VI posterior needs the approximation-quality check, not only a label. |
 | Simulator, no tractable likelihood | Out of scope. Do not substitute ABC. |
 
 ## Installation
@@ -53,9 +55,11 @@ Prefer conda-forge for compiled bits:
 
 ```bash
 mamba env create -f environment.yml
-# CmdStan 2.39 (once per machine)
+# CmdStan 2.39 (once per machine, as an image step)
 python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 ```
+
+A solver arm is provisioned from this environment before the arm starts. CmdStan 2.39, cmdstanpy, PyMC, jax, jaxlib, and blackjax are already installed. The solver does not install them and does not call `install_cmdstan`.
 
 If nutpie/BridgeStan fails, fall back to `model.sample()` in CmdStanPy. Do not rewrite the model in NumPyro unless plates are required.
 
@@ -132,11 +136,11 @@ Sample with BlackJAX NUTS. Land draws in ArviZ via `scripts/to_inference_data.py
 - Prior predictive **before** sampling. Prefer a `prior_only` data flag in the same program over a second, drifted copy.
 - Fake-data recovery **before** the real fit: known parameters in, named estimand in the reported interval, recovery fit clears the same gates. One run is not coverage. A recovery from the fitted program does not validate the inclusion rule.
 - Rank-normalized split R-hat ≤ 1.01; > 1.05 do not interpret. ESS bulk and tail ≥ 100 × n_chains. Gate ESS on the interval you print.
-- Divergences: refuse to interpret. A missing `sample_stats.diverging` flag is unknown, not zero. Non-centered; constrained decl; `adapt_delta` / `target_accept` 0.95–0.99 only if divergences ≲1%; above that, fix geometry.
+- Divergences: refuse to interpret. A missing `sample_stats.diverging` flag is unknown, not zero. Centered or non-centered by data informativeness ([hierarchical.md](references/hierarchical.md)); constrained decl; `adapt_delta` / `target_accept` 0.95–0.99 only if divergences ≲1%; above that, fix geometry.
 - E-BFMI and treedepth are first-class (`cmdstan diagnose` when the fit is CmdStan).
 - Constrained Stan declarations auto-adjust the Jacobian. Sampling a **transform** of a parameter needs `jacobian +=`.
 - Write JAX like Stan: constrain, Jacobian, log density, `vmap` GQ. Enable `jax_enable_x64` before constructing the density.
-- Pathfinder / Laplace / ADVI are approximations or NUTS inits unless labeled otherwise.
+- Pathfinder / Laplace / ADVI used as NUTS inits stay labeled approximations; the NUTS fit carries the diagnostics. Used as the reported posterior, they need the approximation-quality check ([diagnostics.md](references/diagnostics.md)). Pareto-k on `log p − log q` at or below 0.5 does not make `q` the posterior when a reference sample of the same model exists; quantile distance to that sample is the clearance. No ratios and no reference sample: not cleared. That check is not the NUTS chain floor, and the chain floor stays waived.
 - PPC *p*-values are not hypothesis tests. PSIS-LOO over WAIC. Pareto-k < 0.5 trust; 0.5–0.7 investigate; ≥ 0.7 K-fold (moment matching needs a callable density, not a CmdStan CSV).
 - ΔELPD < 2 × dSE → Indistinguishable: LOO can't choose; keep the model the estimand needs; report both or stack. LOO is not NHST.
 - Power-scaling CJS > 0.05 is a flag to document, not a command to loosen priors.
@@ -158,11 +162,14 @@ python scripts/check_diagnostics.py --diagnostics <slug>/diagnostics.json --cali
 
 ## Common failure modes
 
-- **HalfCauchy / HalfFlat on hierarchical scales** → funnel. Use `exponential` or `gamma` and non-centered when groups are weakly identified.
+- **HalfCauchy / HalfFlat on a hierarchical scale** → funnel. Few groups: zero-avoiding gamma only when the groups are believed to differ and τ = 0 is not the question (priors.md). If τ = 0 is a live hypothesis, keep a prior with mass at 0. Otherwise exponential or gamma on the right scale. Centered vs. non-centered follows the variance criterion, not a headcount.
 - **Missing Jacobian** on a sampled transform → wrong posterior. Prefer `<lower=0>` decls.
 - **PPC in Python** after a Stan fit → you reimplemented the likelihood. Use `generated quantities`.
 - **nutpie has no GQ** → run CmdStan `generate_quantities` or compute PPC/log_lik in JAX/`vmap` after the fact; still convert to ArviZ.
-- **Pathfinder draws reported as MCMC** → mislabeled approximation.
+- **Pathfinder / Laplace / VI reported as the posterior** → quantile distance to a reference sample of the same model when one exists; Pareto-k on `log p − log q` only when it does not (diagnostics.md). A small k with a bad location is not cleared. Init-only still hands off to NUTS. The chain-floor exemption is not that check.
+- **Clean posterior, informative prior** → the conflict can be invisible. Run sensitivity (sensitivity.md). Do not loosen an elicited prior only to clear a flag.
+- **Independent `normal(0, 2.5)` on many slopes** → the prior linear predictor has SD `2.5 √p` and extreme predictions. Joint or shrinkage prior (priors.md).
+- **i.i.d. or one-step PPC on a lagged outcome** → misses dependence that accumulates. Sequential replicate when the estimand is the series (model-criticism.md).
 - **NumPyro 8-schools HalfCauchy** → override; it is a known funnel prior.
 - **BridgeStan + BlackJAX callbacks** → Stan grads are C++, not `jit`/`gpu` of the Stan density.
 - **`np.median` on predictive probabilities** → not the posterior predictive.
@@ -181,7 +188,7 @@ python scripts/check_diagnostics.py --diagnostics <slug>/diagnostics.json --cali
 |---|---|---|
 | Init fail / NaN logp | Data, bounds, or precision | Fix decls / dtypes / init; `jax_enable_x64`. Not `adapt_delta` |
 | Missing `diverging` | JAX stats not stored | Store `is_divergent` as `diverging`. Missing ≠ 0 |
-| Divergences | Funnel / missing Jacobian / bad scales | Non-centered; constrained decl; `adapt_delta` 0.95–0.99 only if divergences ≲1%; above that, fix geometry |
+| Divergences | Funnel / missing Jacobian / bad scales | Parameterization by data informativeness; constrained decl; `adapt_delta` 0.95–0.99 only if divergences ≲1%; above that, fix geometry |
 | R-hat > 1.01 | Poor mixing / multimodality | Investigate first (pairs, init, multimodality, identification); more draws only if slow but unimodal |
 | Label-switching R-hat | Unordered mixture | `ordered[K]` / `log_mix`; [mixtures.md](references/mixtures.md) |
 | Low ESS | Autocorrelation | Reparameterize; QR if `X` is collinear |

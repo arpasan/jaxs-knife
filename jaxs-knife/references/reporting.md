@@ -113,9 +113,11 @@ tracks prior scale and reintroduces an accept/reject frame.
 
 **Assessment:** <ΔELPD vs 2 × dSE. Indistinguishable: LOO can't choose; keep the model the estimand needs; report both or stack.>
 
+Sensitivity is part of the report when the prior is informative or elicited, and when a conclusion would change a decision. A clean convergence table does not replace it. See [sensitivity.md](sensitivity.md).
+
 ## [IF SENSITIVITY] Prior Sensitivity
 
-**Assessment:** <which parameters flag; does the conclusion depend on the prior?>
+**Assessment:** <which check ran; conflict or movement; both posteriors if the estimand moves. An elicited prior stays in the report when the data disagree with it.>
 
 ## Limitations and Threats
 
@@ -129,5 +131,5 @@ Mandatory. Rank by severity. Assumption, bias direction, what would resolve it.
 
 ## Appendix
 
-<ArviZ summary. Seed. CmdStan / CmdStanPy / nutpie / JAX / BlackJAX / ArviZ versions. JAX float precision (`jax_enable_x64` on or off). Pathfinder labeled if used.>
+<ArviZ summary. Seed. CmdStan / CmdStanPy / nutpie / JAX / BlackJAX / ArviZ versions. JAX float precision (`jax_enable_x64` on or off). Pathfinder, Laplace, or VI labeled with role (init or final). A final approximation reports importance-ratio Pareto-k and the sample-size threshold it was held to.>
 ````

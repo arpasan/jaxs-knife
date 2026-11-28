@@ -44,7 +44,7 @@ Do not transpile Stan to XLA. Do not treat BridgeStan host-callbacks as a JIT/GP
 |---|---|
 | Likelihood is Stan-shaped; hierarchical GLM; need GQ + `diagnose()`; CPU NUTS; CSV reproducibility | Write Stan. Sample with **nutpie[stan]** if BridgeStan works, else **CmdStanPy NUTS**. Convert to ArviZ. |
 | GPU density, SVI, custom MCMC, or a density Stan cannot express | Write a JAX log-density **like Stan** (constrain, Jacobian, logp, `vmap` GQ) + **BlackJAX**. NumPyro only if plates help. |
-| Log density uses a modified Bessel function at an order that is not a fixed integer | JAX log-density + **BlackJAX**. Stan `modified_bessel_first_kind` and `modified_bessel_second_kind` take an integer order and are not this density. `jax.scipy.special.iv` is the real-order first kind. For non-integer ν, `K_ν(z) = π/2 * (I_{-ν}(z) - I_ν(z)) / sin(πν)`. |
+| Likelihood is a long nonlinear recurrence, parameters inside the step, no closed form | Write the step once and differentiate through it. BlackJAX is the practical sampler when a compiled CmdStan or PyTensor loop will miss the time cap. A CmdStan or PyMC posterior of the same model is a valid answer. Do not treat an integer-order Stan Bessel function as a stand-in for a different density. |
 | Same science, two engines | Use Stan MCMC as a reference computation; JAX as the other. Compare in ArviZ. Do not require bit-identical posteriors. |
 | Difficult posterior geometry / slow warmup | Pathfinder or nutpie low-rank+diag mass matrix, **then NUTS**. A reported Pathfinder, Laplace, or VI posterior needs the approximation-quality check, not only a label. |
 | Simulator, no tractable likelihood | Out of scope. Do not substitute ABC. |
@@ -59,7 +59,7 @@ mamba env create -f environment.yml
 python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 ```
 
-A solver arm is provisioned from this environment before the arm starts. CmdStan 2.39, cmdstanpy, PyMC, jax, jaxlib, and blackjax are already installed. The solver does not install them and does not call `install_cmdstan`.
+A solver arm is provisioned from this environment before the arm starts. The image pins are `solver/requirements.lock` plus CmdStan 2.39. That lock includes cmdstanpy, PyMC, jax, jaxlib, blackjax, numpyro, numpy, scipy, arviz, and h5netcdf (so InferenceData NetCDF round-trips). The solver does not install them and does not call `install_cmdstan`.
 
 If nutpie/BridgeStan fails, fall back to `model.sample()` in CmdStanPy. Do not rewrite the model in NumPyro unless plates are required.
 

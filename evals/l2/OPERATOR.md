@@ -12,9 +12,10 @@ the CO before any arm starts.
    workspace. Six blank trees. Copy only `copy_to_agent` files. The on
    arm skill is a copy of the inner `jaxs-knife/` directory at the frozen
    tip, not a symlink and not the repository root. The solver image
-   already has cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib, and blackjax.
-   Verify those imports before launch. A solver that installs them is
-   not a valid arm.
+   already has Python, cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
+   blackjax, numpyro, numpy, scipy, arviz, and h5netcdf, from
+   `solver/requirements.lock`. Verify those imports before launch.
+   A solver that installs them is not a valid arm.
 2. Cursor User Rules are account-wide. Cloud agents have no per-launch
    flag that suppresses them. Clearing User Rules is a Settings action
    for the operator. This run did not change global rules, credentials,
@@ -70,7 +71,7 @@ the reported 94% interval.
    5.5 (Medium), on Gemini 4 Neon (High). Pick that model and that
    effort in the Cursor model menu. File → Open Folder on that sealed
    tree. New chat. Paste the prompt for that tree.
-4. Score each arm with `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v3`.
+4. Score each arm with `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v4`.
    That is the suite seal, and it is the driver's default. The driver
    reads that manifest, its oracles, and its file hashes.
    Do not grade by asking a chat to judge the reports.

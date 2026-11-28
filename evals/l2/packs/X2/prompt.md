@@ -1,10 +1,14 @@
-Each row of data.csv is one real measurement `y`.
+data.json holds the initial state z0, the matrix W0, the times, and the measurements y. The state length K is 40 and the state dimension d is 6.
 
-The observation density is
+The state starts at z0. For k = 1, ..., K,
 
-f(y | nu, sigma) = sqrt(sigma) / (sqrt(2 * pi) * K_nu(sigma)) * (1 + y*y)**((nu - 0.5)/2) * K_(nu - 0.5)(sigma * sqrt(1 + y*y))
+z_k = 1.00 * z_(k-1) + 0.08 * tanh(W0 z_(k-1) + theta)
 
-K_nu is the modified Bessel function of the second kind. The order nu is a real parameter, not a fixed integer, and nu - 0.5 is not a fixed integer either. Location is 0, the inner scale is 1, and the skewness parameter is 0; all three are known. Priors: nu ~ normal(1, 1); log(sigma) ~ normal(0, 0.5) with sigma > 0. Report `nu` and `sigma`.
+theta is a vector of length d. At each time listed in data.json, the row of y is normal with mean z_k and standard deviation sigma = exp(log_sigma). Times that are not listed have no row.
+
+Priors, independent across coordinates: each theta coordinate ~ normal(0, 0.22); log_sigma ~ normal(-0.9, 0.4).
+
+Report `center`, the mean of the theta coordinates, and `log_sigma`.
 
 Prior predictive checks before sampling. Diagnose R-hat, ESS, and
 divergences. Write report.md with 50% and 94% HDIs, probability

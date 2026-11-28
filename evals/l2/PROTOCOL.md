@@ -3,10 +3,27 @@
 ## Pass 1 (cycle 2) — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
-X1 and X2 state a density whose log-density uses the modified Bessel
-function of the second kind at a real order. The prompt does not name
-an engine. The grader checks that the submitted program samples that
-density with BlackJAX and that the posterior matches the sealed reference.
+X1 and X2 are residual recurrences. A parameter vector sits inside
+every step, and a subset of the states is observed with unknown noise.
+The prompt does not name an engine. The grader scores the posterior of
+`center` and `log_sigma` against the sealed reference. It does not
+inspect imports. Any engine whose draws match the reference passes.
+There is no S-JAX item. A process tag, if one were added, would not
+change the score.
+
+The soft cap in `contract.py` is 45 minutes of wall clock per pack on
+the solver image (4 CPU cores). A feasibility study under
+`evals/l2/v2/feasibility/` timed this recurrence at state dimension 48
+and 4000 steps. Projected full fits, at 800 draws times 15 gradient
+evaluations, were about 0.4 minutes in JAX, 2 minutes in PyTensor,
+3 minutes in CmdStan, and 6 minutes for a hand-written NumPy adjoint.
+The ratios to JAX were about 5.5×, 7×, and 17×. Stretching the length
+until CmdStan passes two hours puts JAX near 17 minutes and PyTensor
+near 90 minutes. PyTensor does not stay under the cap at that length,
+and it does not reach two hours while JAX stays under 10 minutes.
+No measured length put both CmdStan and PyMC far over the cap while
+JAX stayed well inside it. The scored packs are the moderate lengths
+whose reference was cross-checked in CmdStan. They are not an engine gate.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -23,7 +40,7 @@ not 84 cloud-agent launches.** Within an arm, pack order is a disclosed
 dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. Score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v3`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v4`.
 That is the suite seal. The same path is the driver's default. The
 driver loads the sealed manifest, `load_sealed_oracle(pack, root=sealed)`,
 and the manifest hashes. It does not call a model. The grader does not load the oracle
@@ -55,11 +72,15 @@ launch solvers while either hold is set.
 
 ## Solver environment
 
-Solver images are built from `environment.yml` before any arm starts.
-The image already contains cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
-and blackjax. The operator verifies those imports, and
-`cmdstanpy.cmdstan_path()`, before launch. A solver that pip-installs
-those libraries, or calls `install_cmdstan`, is not a valid arm.
+Solver images are built from `solver/requirements.lock` and
+`Dockerfile` (or `environment.json`) before any arm starts. CmdStan
+2.39 is compiled in that image. The image already contains Python,
+cmdstanpy, PyMC, jax, jaxlib, blackjax, numpyro, numpy, scipy, arviz,
+and h5netcdf. Every arm gets that same image. The operator verifies
+those imports, and `cmdstanpy.cmdstan_path()`, before launch. A solver
+that pip-installs those libraries, or calls `install_cmdstan`, is not
+a valid arm. `environment.yml` is the looser conda view of the same
+stack, not a second image.
 
 ## Launch
 

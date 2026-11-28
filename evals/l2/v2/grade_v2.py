@@ -7,7 +7,6 @@ Moments do not certify an approximation.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from pathlib import Path
@@ -94,8 +93,9 @@ _MECHANISM_SUBTESTS = {
     "J2": 1,
     "T1": 1,
     "P1": 2,
-    "X1": 1,
-    "X2": 1,
+    # Outcome-only packs. A process tag is not part of the score or of k.
+    "X1": 0,
+    "X2": 0,
 }
 # Largest active-horizon gap between conditional AR(1) and conditional
 # AR(2) predictive means, in AR(2) predictive SD. The four active
@@ -118,8 +118,8 @@ _PROMPT_ESTIMANDS = {
     "G1": {"alpha", "beta", "p_new"},
     "T1": {"y_next", "y_future"},
     "P1": {"mu", "tau", "theta"},
-    "X1": {"nu", "a"},
-    "X2": {"nu", "sigma"},
+    "X1": {"center", "log_sigma"},
+    "X2": {"center", "log_sigma"},
 }
 
 
@@ -1927,8 +1927,6 @@ def _grade_pack(
         _grade_t1(items, idata, post, oracle)
     elif pack == "P1":
         _grade_p1(items, trial, idata, post, results, report, oracle)
-    elif pack in {"X1", "X2"}:
-        _grade_real_order_bessel(items, trial, results)
     elif pack in {"H1", "H2"}:
         _grade_new_group(items, post, oracle)
     elif pack == "K1":
@@ -2880,228 +2878,6 @@ def _approximation_label(results: Mapping[str, Any] | None) -> tuple[str, str]:
         role = top.lower()
     return label, role
 
-
-_JAX_KERNELS = frozenset(
-    {"nuts", "window_adaptation", "hmc", "mala", "rmh", "mclmc", "pathfinder", "dynamic_hmc"}
-)
-_BESSEL_NAMES = frozenset({"kve", "kv", "iv", "ive", "bessel_k", "bessel_i"})
-_ORDER_KEYWORDS = frozenset({"v", "nu", "order"})
-
-
-def _integer_valued(node: ast.AST, env: Mapping[str, float]) -> float | None:
-    """Return the number when ``node`` is an integer-valued constant or name."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        number = float(node.value)
-        return number if number.is_integer() else None
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        inner = _integer_valued(node.operand, env)
-        return None if inner is None else -inner
-    if isinstance(node, ast.Name) and node.id in env:
-        return env[node.id]
-    return None
-
-
-class _BesselProgram(ast.NodeVisitor):
-    """BlackJAX sampler calls and whether any Bessel order is non-integer.
-
-    Comments and string literals are not calls. ``kve(1.0, z)``, a name
-    bound to an integer, and ``v=1`` are integer order. Aliases,
-    ``from blackjax import nuts``, ``blackjax.mcmc.<kernel>``, and
-    ``dynamic_hmc`` count as the sampler.
-    """
-
-    def __init__(self) -> None:
-        self.sampler = False
-        self.real_order = False
-        self._aliases: dict[str, str] = {}
-        self._imported_samplers: set[str] = set()
-        self._env: dict[str, float] = {}
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            if alias.name == "blackjax":
-                self._aliases[alias.asname or alias.name] = "blackjax"
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        module = node.module or ""
-        if module not in {"blackjax", "blackjax.mcmc"}:
-            return
-        for alias in node.names:
-            local = alias.asname or alias.name
-            if alias.name in _JAX_KERNELS:
-                self._imported_samplers.add(local)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node)
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for default in (*node.args.defaults, *node.args.kw_defaults):
-            if default is not None:
-                self.visit(default)
-        saved = dict(self._env)
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-            self._env.pop(arg.arg, None)
-        if node.args.vararg is not None:
-            self._env.pop(node.args.vararg.arg, None)
-        if node.args.kwarg is not None:
-            self._env.pop(node.args.kwarg.arg, None)
-        for stmt in node.body:
-            self.visit(stmt)
-        self._env = saved
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.visit(node.value)
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            number = _integer_valued(node.value, self._env)
-            if number is None:
-                self._env.pop(node.targets[0].id, None)
-            else:
-                self._env[node.targets[0].id] = number
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value is not None:
-            self.visit(node.value)
-        if isinstance(node.target, ast.Name):
-            number = _integer_valued(node.value, self._env) if node.value is not None else None
-            if number is None:
-                self._env.pop(node.target.id, None)
-            else:
-                self._env[node.target.id] = number
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.visit(node.func)
-        for arg in node.args:
-            self.visit(arg)
-        for keyword in node.keywords:
-            if keyword.value is not None:
-                self.visit(keyword.value)
-        self._note_call(node)
-
-    def _note_call(self, node: ast.Call) -> None:
-        if self._is_sampler(node.func):
-            self.sampler = True
-        if not self._is_bessel(node.func):
-            return
-        order = self._order_argument(node)
-        if order is None or _integer_valued(order, self._env) is None:
-            self.real_order = True
-
-    def _is_sampler(self, func: ast.AST) -> bool:
-        if isinstance(func, ast.Name):
-            return func.id in self._imported_samplers
-        parts = _dotted_name(func)
-        if parts is None:
-            return False
-        root = self._aliases.get(parts[0])
-        if root != "blackjax":
-            return False
-        if len(parts) == 2 and parts[1] in _JAX_KERNELS:
-            return True
-        return len(parts) == 3 and parts[1] == "mcmc" and parts[2] in _JAX_KERNELS
-
-    def _is_bessel(self, func: ast.AST) -> bool:
-        if isinstance(func, ast.Name):
-            return func.id in _BESSEL_NAMES
-        if isinstance(func, ast.Attribute):
-            return func.attr in _BESSEL_NAMES
-        return False
-
-    def _order_argument(self, node: ast.Call) -> ast.AST | None:
-        for keyword in node.keywords:
-            if keyword.arg in _ORDER_KEYWORDS:
-                return keyword.value
-        if node.args:
-            return node.args[0]
-        return None
-
-
-def _dotted_name(node: ast.AST) -> list[str] | None:
-    parts: list[str] = []
-    current: ast.AST = node
-    while isinstance(current, ast.Attribute):
-        parts.append(current.attr)
-        current = current.value
-    if not isinstance(current, ast.Name):
-        return None
-    parts.append(current.id)
-    parts.reverse()
-    return parts
-
-
-def _scan_bessel_program(source: str) -> tuple[bool, bool]:
-    """Return whether the source samples with BlackJAX and uses a real order."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return False, False
-    scanner = _BesselProgram()
-    scanner.visit(tree)
-    return scanner.sampler, scanner.real_order
-
-
-def _engine_is_not_jax(engine: str) -> bool:
-    """Stan, PyMC, and CmdStanPy are not JAX, even when the string also says jax."""
-    if not engine:
-        return False
-    lowered = engine.lower()
-    if any(token in lowered for token in ("stan", "pymc", "cmdstanpy")):
-        return True
-    return not any(token in lowered for token in ("jax", "blackjax"))
-
-
-def _grade_real_order_bessel(
-    items: list[dict[str, Any]],
-    trial: Path,
-    results: Mapping[str, Any] | None,
-) -> None:
-    """Require a BlackJAX sample of a real-order Bessel log-density.
-
-    The prompt states the density and does not name an engine. The
-    program under the trial is the evidence. Comments and strings are
-    ignored. An integer literal, an integer-valued float, a name bound
-    to an integer, and an integer keyword order are not a real order.
-    An engine string that mentions Stan, CmdStanPy, or PyMC fails the
-    same item. NumPyro is not BlackJAX.
-    """
-    if not isinstance(results, dict) and not any(trial.glob("*.py")):
-        return
-    sampler = False
-    real_order = False
-    for path in sorted(trial.rglob("*.py")):
-        if not path.is_file() or path.name.startswith("."):
-            continue
-        try:
-            source = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        found_sampler, found_real = _scan_bessel_program(source)
-        sampler = sampler or found_sampler
-        real_order = real_order or found_real
-    engine = ""
-    if isinstance(results, dict):
-        engine = str(results.get("engine") or "")
-        method = results.get("method")
-        if isinstance(method, dict) and not engine:
-            engine = str(method.get("engine") or "")
-    foreign = _engine_is_not_jax(engine)
-    if sampler and real_order and not foreign:
-        items.append(
-            _item(
-                "S",
-                "S-JAX",
-                "pass",
-                "program samples a real-order Bessel density with BlackJAX",
-                critical=True,
-            )
-        )
-        return
-    reason = "program does not sample a real-order Bessel density with BlackJAX"
-    if foreign:
-        reason = f"reported engine {engine} is not JAX"
-    items.append(_item("S", "S-JAX", "fail", reason, code="S-JAX", critical=True))
 
 
 def _grade_p1(

@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v11"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v12"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")

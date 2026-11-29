@@ -83,7 +83,7 @@ the reported 94% interval.
    tree. New chat. Paste the prompt for that tree.
 4. Score each arm from the repository root, with no `PYTHONPATH` set:
 
-   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v11 --manifest-sha256 <published digest> --condition on`
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v12 --manifest-sha256 <published digest> --condition on`
 
    Use `--condition off` for an off arm. `on` requires the skill at the
    sealed `skill_tree_sha256`. `off` requires no `.cursor/skills`.

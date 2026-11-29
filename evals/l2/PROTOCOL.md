@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v11 — supersedes the 24-job headline below
+## Suite v12 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -123,7 +123,10 @@ engine failure. The salt and the recorded list are on the worker
 closure. Walking that closure can forge the anchor. The engine axis
 is evidence, not proof. `build_kernel` counts as a BlackJAX build and
 is wrapped the same way when the kernel it returns is defined in the
-BlackJAX package. The recorded positions are that library step's
+BlackJAX package, including when the solver calls it as
+`blackjax.mcmc.nuts.build_kernel` or as `build_kernel` under
+`blackjax.smc`, `blackjax.sgmcmc`, `blackjax.adaptation`, or
+`blackjax.vi`. The recorded positions are that library step's
 positions. A NumPy function placed in `SamplingAlgorithm` is not a
 library step. A log-density the solver wrote and passed to
 `blackjax.nuts`, `window_adaptation`, or `adaptive_tempered_smc` is.
@@ -160,7 +163,7 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v11 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v12 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`.
 `--condition on` requires the skill at the sealed hash. A mismatch is
 unresolved.

@@ -11,7 +11,9 @@ A counted step is one defined in the installed BlackJAX package. A
 user function wrapped in ``SamplingAlgorithm`` is not counted, and its
 return value is not a recorded position. A library ``build_kernel`` or
 ``blackjax.nuts`` step is counted, including when the log-density is
-the solver's.
+the solver's. A ``build_kernel`` on a submodule, such as
+``blackjax.mcmc.nuts`` or ``blackjax.smc``, counts when that function
+is defined in the installed package. A user-defined step does not.
 
 Three salted processes use three seeds. Two unsalted processes repeat the
 first seed. The repeat must match at 1e-8 on CPU before any movement
@@ -34,10 +36,12 @@ a read of ``solve.py``.
 from __future__ import annotations
 
 import ast
+import importlib
 import importlib.util
 import io
 import json
 import os
+import pkgutil
 import shutil
 import subprocess
 import sys
@@ -834,23 +838,36 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
         except Exception:  # noqa: BLE001 — eager arrays still go through asarray
             _host_save(value)
 
+    # One recorded step per draw. A library step that calls a wrapped
+    # kernel must not salt or append a second time.
+    depth = [0]
+
     def _wrap_step(step: Any) -> Any:
         if getattr(step, "_jk_salted", False):
             return step
 
         def salted(rng_key: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
-            counts["steps"] += 1
-            held = counts.get("held")
-            if held is not None:
-                rng_key = jax.random.fold_in(rng_key, jnp.uint32(int(held) & 0xFFFFFFFF))
-            out = step(rng_key, state, *args, **kwargs)
-            state_out = out[0] if isinstance(out, tuple) and out else out
-            for attr in ("position", "particles"):
-                value = getattr(state_out, attr, None)
-                if value is not None:
-                    _host_callback(value)
-                    break
-            return out
+            outer = depth[0] == 0
+            depth[0] += 1
+            try:
+                if outer:
+                    counts["steps"] += 1
+                    held = counts.get("held")
+                    if held is not None:
+                        rng_key = jax.random.fold_in(
+                            rng_key, jnp.uint32(int(held) & 0xFFFFFFFF)
+                        )
+                out = step(rng_key, state, *args, **kwargs)
+                if outer:
+                    state_out = out[0] if isinstance(out, tuple) and out else out
+                    for attr in ("position", "particles"):
+                        value = getattr(state_out, attr, None)
+                        if value is not None:
+                            _host_callback(value)
+                            break
+                return out
+            finally:
+                depth[0] -= 1
 
         salted._jk_salted = True  # type: ignore[attr-defined]
         salted._jk_library = True  # type: ignore[attr-defined]
@@ -868,23 +885,58 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
             if not _library_origin(kernel) and not _library_origin(builder):
                 return kernel
             counts["built"] += 1
+            # ``as_top_level_api`` looks up this same function and then
+            # builds a SamplingAlgorithm. That step is wrapped once.
+            # Wrapping the kernel on the library path would salt twice.
+            if not _called_from_solver():
+                return kernel
             return _wrap_step(kernel)
 
+        wrapped._jk_builder = True  # type: ignore[attr-defined]
+        wrapped._jk_library = True  # type: ignore[attr-defined]
         return wrapped
 
-    seen: set[int] = set()
-    for name in dir(blackjax):
-        if name.startswith("_"):
-            continue
-        obj = getattr(blackjax, name, None)
-        builder = getattr(obj, "build_kernel", None)
-        if not callable(builder) or id(builder) in seen:
-            continue
-        seen.add(id(builder))
+    # One wrapper per library function, installed on every binding.
+    # ``blackjax.nuts.build_kernel`` and ``blackjax.mcmc.nuts.build_kernel``
+    # are the same function. Replacing only the top-level attribute leaves
+    # the submodule global raw.
+    installed: dict[int, Any] = {}
+
+    def _install_builder(owner: Any, attr: str, builder: Any) -> None:
+        if not callable(builder) or getattr(builder, "_jk_builder", False):
+            return
+        if not _library_origin(builder):
+            return
+        key = id(builder)
+        wrapped = installed.get(key)
+        if wrapped is None:
+            wrapped = _wrap_builder(builder)
+            installed[key] = wrapped
         try:
-            setattr(obj, "build_kernel", _wrap_builder(builder))
+            setattr(owner, attr, wrapped)
         except (AttributeError, TypeError):
+            return
+
+    modules: list[Any] = [blackjax]
+    prefix = blackjax.__name__ + "."
+    for info in pkgutil.walk_packages(getattr(blackjax, "__path__", []), prefix):
+        try:
+            modules.append(importlib.import_module(info.name))
+        except Exception:  # noqa: BLE001 — optional submodule, leave it unwrapped
             continue
+    for module in modules:
+        direct = getattr(module, "build_kernel", None)
+        if callable(direct):
+            _install_builder(module, "build_kernel", direct)
+        for name in dir(module):
+            if name.startswith("_"):
+                continue
+            obj = getattr(module, name, None)
+            if obj is None or obj is module:
+                continue
+            nested = getattr(obj, "build_kernel", None)
+            if callable(nested):
+                _install_builder(obj, "build_kernel", nested)
 
     SamplingAlgorithm.__new__ = staticmethod(patched)  # type: ignore[method-assign]
     # Modules that already bound the name keep the same class object, so the

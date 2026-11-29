@@ -949,3 +949,79 @@ def run_inference(data_path, seed):
     assert report["built"] == 0, report
     assert report["anchored"] is False, report
     assert report["engine_pass"] is False, report
+
+
+def test_mcmc_submodule_build_kernel_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import blackjax.mcmc.nuts as nuts
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    kernel = nuts.build_kernel()
+    def init(position):
+        return nuts.init(position, logp)
+    def step(rng_key, state):
+        return kernel(rng_key, state, logp, 0.5, jnp.array([1.0]))
+    algo = blackjax.SamplingAlgorithm(init, step)
+    state = algo.init(jnp.zeros(1))
+    compiled = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = compiled(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
+
+
+def test_smc_submodule_kernel_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import blackjax.mcmc.hmc as hmc
+import blackjax.smc.tempered as tempered
+import arviz as az
+from blackjax.smc.resampling import systematic
+
+def run_inference(data_path, seed):
+    def logprior(x):
+        return -0.5 * jnp.sum(x ** 2)
+    def loglik(x):
+        return -0.5 * jnp.sum((x - 1.0) ** 2)
+    kernel = hmc.build_kernel()
+    params = blackjax.smc.extend_params({
+        "step_size": jnp.array(0.4),
+        "inverse_mass_matrix": jnp.array([1.0]),
+        "num_integration_steps": jnp.array(4),
+    })
+    smc_kernel = tempered.build_kernel(
+        logprior, loglik, kernel, hmc.init, systematic,
+    )
+    key = jax.random.key(seed)
+    particles = jax.random.normal(key, (16, 1))
+    def init(position):
+        return tempered.init(position)
+    def step(rng_key, state):
+        return smc_kernel(rng_key, state, 2, jnp.array(1.0), params)
+    algo = blackjax.SamplingAlgorithm(init, step)
+    state = algo.init(particles)
+    compiled = jax.jit(algo.step)
+    for _ in range(8):
+        key, sub = jax.random.split(key)
+        state, _info = compiled(sub, state)
+    draws = np.asarray(state.particles).reshape(1, -1)
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report

@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v9"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v10"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",

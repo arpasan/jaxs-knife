@@ -74,13 +74,17 @@ _MCMC_METHOD = re.compile(r"\b(nuts|mcmc|hmc|gibbs|metropolis)\b", re.I)
 _HMC_FAMILY = re.compile(r"\b(nuts|hmc|hamiltonian)\b", re.I)
 _NON_HMC_FAMILY = re.compile(r"\b(gibbs|metropolis(?:-hastings)?|mh)\b", re.I)
 # Only a particle method is exempt from chain diagnostics. "tempered" and
-# "importance" alone are not. An HMC token in the same label cancels it.
+# "importance" alone are not. An explicit "smc" or "sequential monte carlo"
+# token keeps the exemption when the label also names HMC, NUTS, or MALA.
+# The veto cancels only a bare "particle" token.
 # "smc" is not bounded on letters: "adaptive_tempered_smc" is the prompt's name.
-_PARTICLE_FAMILY = re.compile(
-    r"(?<![a-z])smc(?![a-z])|\b(?:sequential monte carlo|particles?)\b",
+_SMC_TOKEN = re.compile(
+    r"(?<![a-z])smc(?![a-z])|\bsequential monte carlo\b",
     re.I,
 )
-# "nuts" is not bounded: "nuts_kernel" must veto. "no-u-turn" is the same sampler.
+_BARE_PARTICLE = re.compile(r"\bparticles?\b", re.I)
+# "nuts" is not bounded: "nuts_kernel" must veto a bare particle token.
+# "no-u-turn" is the same sampler. Neither cancels an explicit smc token.
 _EXEMPTION_BLOCK = re.compile(r"nuts|no-u-turn|no_u_turn|\b(?:hmc|hamiltonian|mala)\b", re.I)
 # X1/X2 allowance never uses an ESS below this. A shorter run is not graded
 # more loosely, and a scored quantity under the floor fails.
@@ -674,25 +678,28 @@ def _mean_only_names(oracle: Mapping[str, Any]) -> set[str]:
 def _particle_method(results: Mapping[str, Any] | None) -> bool:
     """SMC and particle labels are not chain NUTS.
 
-    The label must name ``smc``, ``sequential monte carlo``, or
-    ``particle``. ``tempered`` and ``importance`` do not qualify.
-    A label that also names NUTS, HMC, Hamiltonian Monte Carlo, or
-    MALA is not exempt.
+    An explicit ``smc`` or ``sequential monte carlo`` token keeps the
+    exemption when the same label also names NUTS, HMC, Hamiltonian
+    Monte Carlo, or MALA. A bare ``particle`` token does not.
+    ``tempered`` and ``importance`` alone do not qualify.
     """
     label = _method_role_text(results)
     if label is None:
         return False
-    if _EXEMPTION_BLOCK.search(label):
+    if _SMC_TOKEN.search(label):
+        return True
+    if _BARE_PARTICLE.search(label) and _EXEMPTION_BLOCK.search(label):
         return False
-    return _PARTICLE_FAMILY.search(label) is not None
+    return _BARE_PARTICLE.search(label) is not None
 
 
 def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
     """HMC divergences are required unless the method is particle or Gibbs.
 
     Unlabeled draws and a generic ``mcmc`` label still require the flag.
-    A NUTS or HMC token cancels a particle exemption in the same string.
-    An object is judged from its ``inference`` text.
+    A NUTS or HMC token cancels a bare particle token. An explicit
+    ``smc`` token keeps the exemption. An object is judged from its
+    ``inference`` text.
     """
     if not isinstance(results, dict):
         return True

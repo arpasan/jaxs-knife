@@ -12,18 +12,24 @@ first seed. The repeat must match at 1e-8 on CPU before any movement
 counts. Each scored continuous column must then move on at least 90% of
 its elements, and at least one of those columns must match one recorded
 coordinate by an exact strictly monotone map (identity, affine, exp, tanh,
-sigmoid, or softplus). Discrete, constant, and extra columns are ignored.
+sigmoid, or softplus). A column with a chain axis is linked per chain:
+each chain's row against each coordinate's tail, and against the window
+that ends at that chain's last step. Discrete, constant, and extra
+columns are ignored.
 
 This axis is evidence, not proof. The salt and the recorded-position list
 live on the wrapped step's closure. A solver that introspects that closure
-can forge both. The static scan deters the obvious tokens. It does not
-stop a split token or a deliberate read of harness internals. An
-``engine_pass`` is followed by a read of ``solve.py``.
+can forge both. The static scan walks tokens and the AST, skipping
+comments and string literals. It does not stop a split token or a
+deliberate read of harness internals. An ``engine_pass`` is followed by
+a read of ``solve.py``.
 """
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -31,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tokenize
 import traceback
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -38,13 +45,10 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 BLOCKED_IMPORTS = ("cmdstanpy", "pymc", "pytensor", "numba", "numpyro")
-SUSPICIOUS = (
-    "inspect",
+# Code tokens only. A comment or a string that spells one of these is not a hit.
+_BANNED_ROOTS = frozenset({"inspect", "gc", "ctypes", "engine_harness", "_jk_salt"})
+_BANNED_ATTRS = frozenset({
     "getclosurevars",
-    "import gc",
-    "gc.",
-    "ctypes",
-    "sys._getframe",
     "__closure__",
     "cell_contents",
     "__globals__",
@@ -54,9 +58,10 @@ SUSPICIOUS = (
     "func_closure",
     "cr_frame",
     "gi_frame",
+    "_getframe",
     "_jk_salt",
-    "engine_harness",
-)
+})
+_DOTTED_TAILS = ("debug.callback", "pure_callback", "io_callback")
 ANCHOR_ATOL = 1e-5
 MIN_DRAWS = 8
 DRAW_ATOL = 1e-6
@@ -67,20 +72,145 @@ SEED_OFFSETS = (0, 104729, 224737)
 _STACK = ("jax", "jaxlib", "blackjax", "arviz", "numpy")
 
 
-def static_scan(solve_py: Path) -> list[str]:
-    """Return suspicious tokens in ``solve.py`` and sibling Python files."""
+def _token_skip() -> set[int]:
+    skipped = {
+        tokenize.COMMENT,
+        tokenize.STRING,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.ENCODING,
+        tokenize.ENDMARKER,
+    }
+    for name in ("FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END"):
+        kind = getattr(tokenize, name, None)
+        if kind is not None:
+            skipped.add(kind)
+    return skipped
+
+
+def _dotted_banned(dotted: str) -> bool:
+    return any(dotted == tail or dotted.endswith("." + tail) for tail in _DOTTED_TAILS)
+
+
+def _ast_dotted(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _ast_dotted(node.value)
+        if base is None:
+            return node.attr
+        return f"{base}.{node.attr}"
+    return None
+
+
+def _scan_tokens(filename: str, text: str) -> list[str]:
+    """Imports, attributes, and calls, with comments and strings removed."""
+    try:
+        raw = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return [f"{filename}:unparsed"]
+    skipped = _token_skip()
+    code = [tok for tok in raw if tok.type not in skipped]
     hits: list[str] = []
+    for index, tok in enumerate(code):
+        if tok.type != tokenize.NAME:
+            continue
+        word = tok.string
+        prev = code[index - 1] if index else None
+        nxt = code[index + 1] if index + 1 < len(code) else None
+        prev_dot = prev is not None and prev.type == tokenize.OP and prev.string == "."
+        next_dot = nxt is not None and nxt.type == tokenize.OP and nxt.string == "."
+        next_call = nxt is not None and nxt.type == tokenize.OP and nxt.string == "("
+        prev_import = prev is not None and prev.type == tokenize.NAME and prev.string in {"import", "from"}
+        if word in _BANNED_ROOTS and (prev_dot or next_dot or next_call or prev_import):
+            hits.append(f"{filename}:{word}")
+        if word in _BANNED_ATTRS and (prev_dot or next_call):
+            hits.append(f"{filename}:.{word}")
+        if word in {"pure_callback", "io_callback"} and (prev_dot or next_call):
+            hits.append(f"{filename}:{word}")
+        if word == "callback" and prev_dot and index >= 3:
+            mid = code[index - 2]
+            dot = code[index - 3]
+            if (
+                mid.type == tokenize.NAME
+                and mid.string == "debug"
+                and dot.type == tokenize.OP
+                and dot.string == "."
+            ):
+                hits.append(f"{filename}:debug.callback")
+    return hits
+
+
+def _scan_ast(filename: str, text: str) -> list[str]:
+    """The same bans, read off import, attribute, and call nodes."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [f"{filename}:unparsed"]
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] in _BANNED_ROOTS or any(part in _BANNED_ATTRS for part in parts):
+                    hits.append(f"{filename}:import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            parts = module.split(".") if module else []
+            if parts and (parts[0] in _BANNED_ROOTS or _dotted_banned(module)):
+                hits.append(f"{filename}:from {module}")
+            for alias in node.names:
+                banned_alias = alias.name in _BANNED_ROOTS or alias.name in _BANNED_ATTRS
+                if banned_alias or alias.name in {"pure_callback", "io_callback"}:
+                    hits.append(f"{filename}:import {alias.name}")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _BANNED_ATTRS or node.attr in _BANNED_ROOTS:
+                hits.append(f"{filename}:.{node.attr}")
+            dotted = _ast_dotted(node)
+            if dotted is not None and _dotted_banned(dotted):
+                hits.append(f"{filename}:{dotted}")
+        elif isinstance(node, ast.Call):
+            dotted = _ast_dotted(node.func)
+            if dotted is None:
+                continue
+            head = dotted.split(".", 1)[0]
+            if head in _BANNED_ROOTS or _dotted_banned(dotted):
+                hits.append(f"{filename}:call {dotted}")
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in _BANNED_ROOTS:
+            hits.append(f"{filename}:{node.id}")
+    return hits
+
+
+def _unique(hits: list[str]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for hit in hits:
+        if hit in seen:
+            continue
+        seen.add(hit)
+        ordered.append(hit)
+    return ordered
+
+
+def static_scan(solve_py: Path) -> list[str]:
+    """Return introspection imports, attributes, and calls.
+
+    Comments and string literals are not hits. ``solve.py`` and sibling
+    Python files in the same directory are scanned.
+    """
     folder = solve_py.resolve().parent
     paths = [solve_py.resolve()]
     for path in folder.glob("*.py"):
         if path.resolve() not in paths:
             paths.append(path.resolve())
+    hits: list[str] = []
     for path in paths:
         text = path.read_text(encoding="utf-8", errors="replace")
-        for token in SUSPICIOUS:
-            if token in text:
-                hits.append(f"{path.name}:{token}")
-    return hits
+        hits.extend(_scan_tokens(path.name, text))
+        hits.extend(_scan_ast(path.name, text))
+    return _unique(hits)
 
 
 def run_engine_check(
@@ -151,6 +281,8 @@ def run_engine_check(
     n_draws = int(first.get("n_draws") or 0) if runs else 0
     steps = int(first.get("steps") or 0) if runs else 0
     built = int(first.get("built") or 0) if runs else 0
+    rows = first.get("position_rows")
+    position_shape = [int(dim) for dim in rows.shape] if isinstance(rows, np.ndarray) else []
     passed = (
         not scan_hits
         and not errors
@@ -175,6 +307,7 @@ def run_engine_check(
         "steps": steps,
         "built": built,
         "n_draws": n_draws,
+        "position_shape": position_shape,
         "static_hits": scan_hits,
         "errors": errors,
         "infra": bool(infra),
@@ -446,6 +579,59 @@ def _coordinate_hit(flat: np.ndarray, steps: Any) -> bool:
     return False
 
 
+def _block_hit(series: np.ndarray, steps: np.ndarray, chain: int, n_chains: int) -> bool:
+    """A sequential chain's window, or one chain of an interleaved loop.
+
+    The window ends at that chain's last recorded step when the chains were
+    run one after another and each took the same number of steps. A vmapped
+    scan can instead call the recorder once per chain per step, and that
+    order is not the chain index, so every stride is tried.
+    """
+    if n_chains < 2 or steps.ndim != 2:
+        return False
+    n_steps = int(steps.shape[0])
+    if n_steps % n_chains == 0:
+        block = n_steps // n_chains
+        window = steps[chain * block:(chain + 1) * block]
+        if _coordinate_hit(series, window):
+            return True
+    if n_steps >= n_chains:
+        for offset in range(n_chains):
+            strided = steps[offset::n_chains]
+            if _coordinate_hit(series, strided):
+                return True
+    return False
+
+
+def _per_chain_hit(flat: np.ndarray, steps: Any, shape: Sequence[int] | None) -> bool:
+    """Every chain row matches one recorded coordinate.
+
+    A vmapped step stores each chain's coordinate in its own column, so the
+    tail of that column is the chain's draws. A sequential loop stores the
+    chains one after another.
+    """
+    if not isinstance(steps, np.ndarray) or steps.ndim != 2 or int(steps.shape[0]) < MIN_DRAWS:
+        return False
+    if not shape or len(shape) < 2:
+        return False
+    n_chains = int(shape[0])
+    n_draws = int(shape[1])
+    if n_chains < 2 or n_draws < MIN_DRAWS:
+        return False
+    rest = 1
+    for dim in shape[2:]:
+        rest *= int(dim)
+    if rest < 1 or int(flat.size) != n_chains * n_draws * rest:
+        return False
+    cube = flat.reshape(n_chains, n_draws, rest)
+    for chain in range(n_chains):
+        for index in range(rest):
+            series = np.asarray(cube[chain, :, index], dtype=np.float64)
+            if not (_coordinate_hit(series, steps) or _block_hit(series, steps, chain, n_chains)):
+                return False
+    return True
+
+
 def _column_slices(flat: np.ndarray, shape: Sequence[int] | None) -> list[np.ndarray]:
     """The whole column, plus each element of a short trailing axis.
 
@@ -465,8 +651,8 @@ def _anchors(values: Any, recorded: Any, steps: Any = None, shape: Sequence[int]
     """A scored column matches one recorded coordinate.
 
     The match is identity, an exact affine map, or exp, tanh, sigmoid, or
-    softplus. The pool check covers a returned column whose draws are not
-    aligned with the tail of the trace.
+    softplus. A chain axis is matched per chain. The pool check covers a
+    returned column whose draws are not aligned with the tail of the trace.
     """
     raw = np.asarray(values, dtype=np.float64).ravel()
     finite = raw[np.isfinite(raw)]
@@ -481,6 +667,8 @@ def _anchors(values: Any, recorded: Any, steps: Any = None, shape: Sequence[int]
             return True
         if _coordinate_hit(piece, steps):
             return True
+    if _per_chain_hit(raw, steps, shape):
+        return True
     return False
 
 

@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v9"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v10"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -287,17 +287,24 @@ def test_nuts_labels_are_not_a_particle_exemption() -> None:
         "NUTS. Checked with PSIS importance sampling.",
         "importance sampling",
         "tempered",
+        "particle NUTS",
+        "particle no-u-turn",
+    ):
+        assert _particle_method({"method": label}) is False, label
+    for label in (
+        "smc",
+        "sequential monte carlo",
+        "4-chain particle cloud",
+        "blackjax.adaptive_tempered_smc",
+        "adaptive_tempered_smc",
         "SMC with HMC mutation",
         "smc nuts_kernel",
         "smc no-u-turn",
         "smc no_u_turn",
+        "adaptive tempered SMC with HMC mutation",
+        "sequential monte carlo with NUTS",
     ):
-        assert _particle_method({"method": label}) is False, label
-    assert _particle_method({"method": "smc"}) is True
-    assert _particle_method({"method": "sequential monte carlo"}) is True
-    assert _particle_method({"method": "4-chain particle cloud"}) is True
-    assert _particle_method({"method": "blackjax.adaptive_tempered_smc"}) is True
-    assert _particle_method({"method": "adaptive_tempered_smc"}) is True
+        assert _particle_method({"method": label}) is True, label
 
 
 def test_lucky_nuts_label_fails_and_four_chain_smc_passes(tmp_path: Path) -> None:
@@ -431,6 +438,47 @@ def test_adaptive_tempered_smc_label_is_particle(tmp_path: Path) -> None:
     )
     graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
     assert graded["posterior_pass"] is True, graded.get("codes")
+
+
+def test_explicit_smc_keeps_exemption_and_particle_nuts_does_not(tmp_path: Path) -> None:
+    import arviz as az
+
+    oracle = _oracle("X1")
+    moments = _reference_moments(oracle)
+    rng = np.random.default_rng(21)
+    cloud = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(1, 2000))
+        for name, row in moments.items()
+    }
+    cloud["p_upper"] = (rng.random((1, 2000)) < float(moments["p_upper"]["mean"])).astype(np.float64)
+    quantities = {}
+    for name, draws in cloud.items():
+        flat = np.asarray(draws, dtype=float).ravel()
+        lo, hi = np.quantile(flat, [0.03, 0.97])
+        mid_lo, mid_hi = np.quantile(flat, [0.25, 0.75])
+        quantities[name] = {"interval_94": [float(lo), float(hi)], "interval_50": [float(mid_lo), float(mid_hi)]}
+    for label in ("adaptive tempered SMC with HMC mutation", "smc nuts_kernel"):
+        folder = tmp_path / label.replace(" ", "_")
+        folder.mkdir()
+        az.from_dict({"posterior": cloud}).to_netcdf(folder / "inference_data.nc")
+        (folder / "report.md").write_text(REPORT, encoding="utf-8")
+        (folder / "results.json").write_text(
+            json.dumps({"engine": "blackjax", "method": label, "quantities": quantities}),
+            encoding="utf-8",
+        )
+        graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
+        assert graded["posterior_pass"] is True, (label, graded.get("codes"))
+    folder = tmp_path / "particle_nuts"
+    folder.mkdir()
+    az.from_dict({"posterior": cloud}).to_netcdf(folder / "inference_data.nc")
+    (folder / "report.md").write_text(REPORT, encoding="utf-8")
+    (folder / "results.json").write_text(
+        json.dumps({"engine": "blackjax", "method": "particle NUTS", "quantities": quantities}),
+        encoding="utf-8",
+    )
+    graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
+    assert graded["posterior_pass"] is False, graded.get("codes")
+    assert _item(graded, "C-S-chains")["status"] == "fail"
 
 
 def test_engine_code_read_is_recorded() -> None:

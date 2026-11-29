@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v9 — supersedes the 24-job headline below
+## Suite v10 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -15,12 +15,15 @@ constant, and extra columns are ignored. An unsalted same-seed repeat
 must match at 1e-8 on CPU or the arm is nondeterministic, and salt
 movement does not count after that miss. One scored continuous column
 must match one recorded coordinate by an exact strictly monotone map:
-identity, affine, exp, tanh, sigmoid, or softplus. This match is
+identity, affine, exp, tanh, sigmoid, or softplus. A column with a
+chain axis is linked per chain, each row against a coordinate tail or
+against the window that ends at that chain's last step. This match is
 evidence, not proof. The salt and the recorded positions sit on the
 wrapped step's closure, so a solver that introspects that closure can
-forge both. The static scan deters the obvious tokens. It does not
-stop a split token or a deliberate read of harness internals. An
-`engine_pass` is followed by a read of `solve.py`. The other twelve
+forge both. The static scan walks tokens and the AST and skips
+comments and string literals. It does not stop a split token or a
+deliberate read of harness internals. An `engine_pass` is followed by
+a read of `solve.py`. The other twelve
 packs are unchanged and have no engine axis.
 
 Posterior tolerances stay at 0.25 reference SD on the mean and 0.10
@@ -40,11 +43,12 @@ scales). An ESS below 2000 does not widen that allowance, and a
 Markov chain under that floor fails with code `S-FLOOR` ("fails stated
 floor"), which is not a moment miss. A particle method is exempt from
 that floor, from split R-hat, and from the HMC divergence flag
-(`C-W*1` is n/a). The exemption matches only `smc`, `sequential monte
-carlo`, or `particle`. `tempered` and `importance` do not qualify, and
-a label that also names NUTS (including `nuts_kernel` and
-`no-u-turn`), HMC, Hamiltonian Monte Carlo, or MALA is not exempt. A
-re-run does not inherit the saved method string. It uses
+(`C-W*1` is n/a). The exemption matches `smc`, `sequential monte carlo`, or `particle`.
+`tempered` and `importance` do not qualify. An explicit `smc` or
+`sequential monte carlo` token keeps the exemption when the same label
+also names NUTS (including `nuts_kernel` and `no-u-turn`), HMC,
+Hamiltonian Monte Carlo, or MALA. That veto cancels only a bare
+`particle` token. A re-run does not inherit the saved method string. It uses
 `inference_method` on the posterior it returned, or `re-run`. When the
 saved run was particle and the re-run itself is not, a missing
 divergence flag is n/a. The re-run's moments, R-hat, and ESS floor
@@ -107,7 +111,10 @@ integer-valued, has three or fewer distinct values, is constant, or
 is not a prompt-named gate. At least one scored continuous column
 must match one recorded coordinate by an exact strictly monotone map
 (identity, affine, exp, tanh, sigmoid, or softplus), including one
-element of a short trailing axis such as `phi`. The wrapper records
+element of a short trailing axis such as `phi`. A chain axis is matched
+per chain: each row against each recorded coordinate's tail, and, for
+a sequential loop, against the window that ends at that chain's last
+step. The wrapper records
 pytree position leaves with a harness-owned debug callback in both
 eager steps and traced scans. A solver frame cannot call a host
 callback. A library frame can, so a BlackJAX progress bar is not an
@@ -125,9 +132,11 @@ re-runs. The ESS floor of 2000 applies to the saved run and to each
 re-run. A re-run does not inherit the saved method label. A label
 `adaptive_tempered_smc` is a particle method. A timeout, a dead
 worker, or a missing grader package is infrastructure, not a science
-failure. The static scan rejects introspection tokens (`inspect`,
-`gc`, `ctypes`, closure cells, `sys._getframe`). It does not stop a
-split token.
+failure. The static scan tokenizes each Python file and walks the AST.
+Comments and string literals are skipped, so a comment or the skill's
+`check_diagnostics.py` does not trip it. Imports, attribute access, and
+calls of `inspect`, `gc`, `ctypes`, closure cells, `sys._getframe`, and
+`jax.debug.callback` still fail. It does not stop a split token.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -145,7 +154,7 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v9 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v10 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`.
 `--condition on` requires the skill at the sealed hash. A mismatch is
 unresolved.

@@ -715,7 +715,12 @@ def run_inference(data_path, seed):
 
 
 def test_library_debug_callback_does_not_fail(tmp_path: Path) -> None:
-    helper = tmp_path / "libcb.py"
+    # The helper sits outside the pack. A pack file that calls
+    # jax.debug.callback is a static hit. This file is a library frame.
+    helper_dir = tmp_path / "library"
+    helper_dir.mkdir()
+    pack = tmp_path / "pack"
+    helper = helper_dir / "libcb.py"
     helper.write_text(
         "def ping(value):\n"
         "    import jax\n"
@@ -747,7 +752,8 @@ def run_inference(data_path, seed):
         rows.append(np.asarray(state.position))
     return az.from_dict({{"posterior": {{"x": np.stack(rows)[None, ...]}}}})
 '''
-    report = _check(tmp_path, source)
+    report = _check(pack, source)
+    assert report["static_hits"] == [], report
     assert report["engine_pass"] is True, report
 
 
@@ -756,3 +762,154 @@ def test_static_scan_rejects_introspection(tmp_path: Path) -> None:
     solve, _data = _write(tmp_path, source)
     hits = static_scan(solve)
     assert any("inspect" in hit for hit in hits)
+
+
+def test_comments_and_diagnostics_script_are_not_introspection(tmp_path: Path) -> None:
+    import shutil
+
+    source = '''
+"""inspect the draws and mention getclosurevars and jax.debug.callback here."""
+# inspect R-hat before trusting the chain
+def run_inference(data_path, seed):
+    note = "import inspect; gc.get_objects(); obj.__closure__"
+    return note
+'''
+    solve, _data = _write(tmp_path, source)
+    assert static_scan(solve) == []
+    skill = Path(__file__).resolve().parents[2] / "jaxs-knife" / "scripts" / "check_diagnostics.py"
+    shutil.copy(skill, tmp_path / "check_diagnostics.py")
+    assert static_scan(solve) == []
+
+
+def test_introspection_calls_and_attributes_are_rejected(tmp_path: Path) -> None:
+    samples = (
+        "import gc\ndef run_inference(data_path, seed):\n    return gc.get_objects\n",
+        "def run_inference(data_path, seed):\n    return seed.__closure__\n",
+        "import jax\ndef run_inference(data_path, seed):\n    return jax.debug.callback(lambda x: x, seed)\n",
+        "import ctypes\ndef run_inference(data_path, seed):\n    return ctypes.sizeof(ctypes.c_int)\n",
+    )
+    for source in samples:
+        solve, _data = _write(tmp_path, source)
+        assert static_scan(solve), source
+
+
+_NONCENTERED = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    """inspect the draws only in this note."""
+    # inspect R-hat
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    def one(key):
+        adapt = blackjax.window_adaptation(blackjax.nuts, logp, initial_step_size=0.5)
+        key, sub = jax.random.split(key)
+        (state, params), _ = adapt.run(sub, jnp.zeros(2), num_steps=4)
+        step = blackjax.nuts(logp, **params).step
+        def body(carry, k):
+            carry, _info = step(k, carry)
+            return carry, carry.position
+        _state, pos = jax.lax.scan(body, state, jax.random.split(key, 12))
+        return pos
+    keys = jax.random.split(jax.random.key(int(seed)), 4)
+    try:
+        import jaxtap  # noqa: F401
+    except ImportError:
+        pos = jax.vmap(one)(keys)
+    else:
+        with blackjax.progress_bar():
+            pos = jax.vmap(one)(keys)
+    z = np.asarray(pos)
+    return az.from_dict({"posterior": {
+        "x1": 2.0 * z[..., 0],
+        "x2": 1.55 + 2.0 * z[..., 1],
+        "sigma": np.asarray(jax.nn.softplus(pos[..., 0])),
+    }})
+'''
+
+
+def test_vmapped_noncentered_four_chains_anchor(tmp_path: Path) -> None:
+    solve, data = _write(tmp_path, _NONCENTERED)
+    report = run_engine_check(solve, data, seed=1, timeout_s=240.0)
+    assert report["errors"] == [], report
+    assert report["engine_pass"] is True, report
+    assert report["anchored"] is True, report
+    assert len(report["position_shape"]) == 2, report
+    assert report["position_shape"][0] > 0 and report["position_shape"][1] > 0
+
+
+def test_sequential_noncentered_four_chains_anchor(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    x1_rows = []
+    x2_rows = []
+    sigma_rows = []
+    keys = jax.random.split(jax.random.key(int(seed)), 4)
+    for key in keys:
+        adapt = blackjax.window_adaptation(blackjax.nuts, logp, initial_step_size=0.5)
+        key, sub = jax.random.split(key)
+        (state, params), _ = adapt.run(sub, jnp.zeros(2), num_steps=4)
+        step = blackjax.nuts(logp, **params).step
+        def body(carry, k):
+            carry, _info = step(k, carry)
+            return carry, carry.position
+        _state, pos = jax.lax.scan(body, state, jax.random.split(key, 12))
+        z = np.asarray(pos)
+        x1_rows.append(2.0 * z[:, 0])
+        x2_rows.append(1.55 + 2.0 * z[:, 1])
+        sigma_rows.append(np.asarray(jax.nn.softplus(pos[:, 0])))
+    return az.from_dict({"posterior": {
+        "x1": np.stack(x1_rows),
+        "x2": np.stack(x2_rows),
+        "sigma": np.stack(sigma_rows),
+    }})
+'''
+    solve, data = _write(tmp_path, source)
+    report = run_engine_check(solve, data, seed=1, timeout_s=240.0)
+    assert report["errors"] == [], report
+    assert report["engine_pass"] is True, report
+    assert report["anchored"] is True, report
+    assert len(report["position_shape"]) == 2, report
+
+
+def test_affine_noise_does_not_anchor(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    key = jax.random.key(int(seed))
+    adapt = blackjax.window_adaptation(blackjax.nuts, logp, initial_step_size=0.5)
+    key, sub = jax.random.split(key)
+    (state, params), _ = adapt.run(sub, jnp.zeros(2), num_steps=3)
+    step = blackjax.nuts(logp, **params).step
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, _pos = jax.lax.scan(body, state, jax.random.split(key, 12))
+    rng = np.random.default_rng(0)
+    noise = rng.normal(size=(4, 12))
+    return az.from_dict({"posterior": {"x": noise, "z": np.zeros((4, 12))}})
+'''
+    solve, data = _write(tmp_path, source)
+    report = run_engine_check(solve, data, seed=1, timeout_s=240.0)
+    assert report["errors"] == [], report
+    assert report["anchored"] is False, report
+    assert report["engine_pass"] is False, report

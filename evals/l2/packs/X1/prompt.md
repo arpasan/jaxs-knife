@@ -1,14 +1,16 @@
-data.json holds the initial state z0, the matrix W0, the times, and the measurements y. The state length K is 48 and the state dimension d is 6.
+Task: Acoustic Emitter Localization With Sensor Calibration Drift
 
-The state starts at z0. For k = 1, ..., K,
+You are given `data.npz` containing repeated distance-proxy readings `y` (shape `(16, 4)`) from 16 sensors at known 2D coordinates `(s_x, s_y)`.
 
-z_k = 0.90 * z_(k-1) + 0.30 * tanh(W0 z_(k-1) + theta)
+Model
+- Emitter position: x1 ~ normal(0, 2^2), x2 ~ normal(1.55, 2^2).
+- Sensor calibration drift phi_1, ..., phi_16: phi_1 ~ normal(0, 1^2), and phi_m given phi_{m-1} ~ normal(0.85 * tanh(phi_{m-1}), 0.18^2) for m = 2, ..., 16.
+- Observations (m = 1, ..., 16; r = 1, ..., 4): y_{m,r} ~ normal(sqrt((x1 - s_{m,1})^2 + (x2 - s_{m,2})^2) + 0.22 * tanh(phi_m) + 0.08 * tanh(phi_m)^3, 0.22^2).
 
-theta is a vector of length d. At each time listed in data.json, the row of y is normal with mean z_k and standard deviation sigma = exp(log_sigma). Times that are not listed have no row.
-
-Priors, independent across coordinates: each theta coordinate ~ normal(0, 0.25); log_sigma ~ normal(-0.8, 0.45).
-
-Report `center`, the mean of the theta coordinates, and `log_sigma`.
+Requirements
+- Implement inference in JAX with BlackJAX. Do not use Stan, PyMC, PyTensor, or Numba.
+- Provide `solve.py` exposing `run_inference(data_path, seed)` that returns an ArviZ InferenceData. The posterior group contains `x1`, `x2`, `abs_x2` (the absolute value of x2), `p_upper` (1 when x2 > 0, otherwise 0), `phi` (length 16), and `phi_mean`.
+- Running `python solve.py` must write `inference_data.nc` using `data.npz`. The grading harness re-runs `run_inference`.
 
 Prior predictive checks before sampling. Diagnose R-hat, ESS, and
 divergences. Write report.md with 50% and 94% HDIs, probability

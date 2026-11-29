@@ -63,7 +63,7 @@ def test_historical_score_binding_rejects_the_current_checkout() -> None:
     binding = inspect_binding(_manifest(DERIVED), code_root=REPO, sealed_root=DERIVED)
     assert binding["ok"] is False
     kinds = {item["kind"] for item in binding["failures"]}
-    assert kinds == {"public_hash_mismatch", "sealed_oracle_unbound"}
+    assert kinds == {"public_hash_mismatch", "sealed_oracle_unbound", "required_unbound"}
     paths = {item["path"] for item in binding["failures"] if item["kind"] == "public_hash_mismatch"}
     assert PINNED_TEST in paths
     assert GRADER in paths

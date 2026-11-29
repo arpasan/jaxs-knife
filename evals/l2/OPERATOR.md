@@ -13,8 +13,9 @@ the CO before any arm starts.
    arm skill is a copy of the inner `jaxs-knife/` directory at the frozen
    tip, not a symlink and not the repository root. The solver image
    already has Python, cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
-   blackjax, numpyro, numpy, scipy, arviz, and h5netcdf, from
-   `solver/requirements.lock`. Verify those imports before launch.
+   blackjax, numpy, scipy, arviz, and h5netcdf, from
+   `solver/requirements.lock`. NumPyro is not in that lock. Verify
+   those imports, and that `import numpyro` fails, before launch.
    A solver that installs them is not a valid arm.
 2. Cursor User Rules are account-wide. Cloud agents have no per-launch
    flag that suppresses them. Clearing User Rules is a Settings action
@@ -71,7 +72,7 @@ the reported 94% interval.
    5.5 (Medium), on Gemini 4 Neon (High). Pick that model and that
    effort in the Cursor model menu. File → Open Folder on that sealed
    tree. New chat. Paste the prompt for that tree.
-4. Score each arm with `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v4`.
+4. Score each arm with `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v5`.
    That is the suite seal, and it is the driver's default. The driver
    reads that manifest, its oracles, and its file hashes.
    Do not grade by asking a chat to judge the reports.

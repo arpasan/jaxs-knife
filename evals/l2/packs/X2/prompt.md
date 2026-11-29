@@ -1,14 +1,19 @@
-data.json holds the initial state z0, the matrix W0, the times, and the measurements y. The state length K is 40 and the state dimension d is 6.
+Task: 3-State Regime-Switching AR(1) Time Series
 
-The state starts at z0. For k = 1, ..., K,
+You are given `data.npz` containing a univariate time series `y` of length 240 from a 3-state hidden Markov model. Within a regime the series is an AR(1).
 
-z_k = 1.00 * z_(k-1) + 0.08 * tanh(W0 z_(k-1) + theta)
+Model
+- Ordered regime means mu_0 < mu_1 < mu_2. Each mean has an independent normal(0, 2.5^2) prior, restricted to that order.
+- Shared AR(1) coefficient phi ~ normal(0, 0.5^2), restricted to (-1, 1).
+- Regime scales sigma_k > 0 with log(sigma_k) ~ normal(log(0.7), 0.6) for k = 0, 1, 2.
+- Transition rows P_{k,.} ~ Dirichlet(alpha_k) with alpha_{k,k} = 6 and alpha_{k,j} = 1 when j is not k.
+- Discrete latent states: z_0 ~ categorical(1/3, 1/3, 1/3), and z_t given z_{t-1} ~ categorical(P_{z_{t-1},.}).
+- Observations: y_0 given z_0 ~ normal(mu_{z_0}, sigma_{z_0}^2). For t = 1, ..., 239, y_t given y_{t-1} and z_t ~ normal(mu_{z_t} + phi * (y_{t-1} - mu_{z_t}), sigma_{z_t}^2).
 
-theta is a vector of length d. At each time listed in data.json, the row of y is normal with mean z_k and standard deviation sigma = exp(log_sigma). Times that are not listed have no row.
-
-Priors, independent across coordinates: each theta coordinate ~ normal(0, 0.22); log_sigma ~ normal(-0.9, 0.4).
-
-Report `center`, the mean of the theta coordinates, and `log_sigma`.
+Requirements
+- Implement inference in JAX with BlackJAX. Do not use Stan, PyMC, PyTensor, or Numba.
+- Provide `solve.py` exposing `run_inference(data_path, seed)` that returns an ArviZ InferenceData. The posterior group contains `mu_0`, `mu_1`, `mu_2`, `phi`, `sigma_0`, `sigma_1`, `sigma_2`, `p_stay_0`, `p_stay_1`, and `p_stay_2` (the diagonal entries P_{0,0}, P_{1,1}, P_{2,2}).
+- Running `python solve.py` must write `inference_data.nc` using `data.npz`. The grading harness re-runs `run_inference`.
 
 Prior predictive checks before sampling. Diagnose R-hat, ESS, and
 divergences. Write report.md with 50% and 94% HDIs, probability

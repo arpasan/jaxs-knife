@@ -1,0 +1,314 @@
+"""The X1/X2 execution check accepts BlackJAX and rejects a NumPy substitute."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from v2.engine_harness import run_engine_check, static_scan
+
+_DATA = "import numpy as np\nnp.savez('data.npz', y=np.zeros(4))\n"
+
+
+def _write(folder: Path, source: str) -> tuple[Path, Path]:
+    folder.mkdir(parents=True, exist_ok=True)
+    solve = folder / "solve.py"
+    solve.write_text(source, encoding="utf-8")
+    data = folder / "data.npz"
+    np.savez(data, y=np.zeros(4))
+    return solve, data
+
+
+def _check(folder: Path, source: str) -> dict:
+    solve, data = _write(folder, source)
+    return run_engine_check(solve, data, seed=1, timeout_s=180.0)
+
+
+_HEADER = '''
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def _idata(draws):
+    return az.from_dict({"posterior": {"x": np.asarray(draws)}})
+'''
+
+
+def test_nuts_window_adaptation_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    key = jax.random.key(seed)
+    adapt = blackjax.window_adaptation(blackjax.nuts, logp, initial_step_size=0.5)
+    key, sub = jax.random.split(key)
+    (state, params), _ = adapt.run(sub, jnp.zeros(1), num_steps=5)
+    step = blackjax.nuts(logp, **params).step
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    keys = jax.random.split(key, 8)
+    _state, pos = jax.lax.scan(body, state, keys)
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_vmapped_chains_pass(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    def one(key):
+        adapt = blackjax.window_adaptation(blackjax.nuts, logp, initial_step_size=0.5)
+        key, sub = jax.random.split(key)
+        (state, params), _ = adapt.run(sub, jnp.zeros(1), num_steps=3)
+        step = blackjax.nuts(logp, **params).step
+        def body(carry, k):
+            carry, _info = step(k, carry)
+            return carry, carry.position
+        _state, pos = jax.lax.scan(body, state, jax.random.split(key, 8))
+        return pos
+    keys = jax.random.split(jax.random.key(seed), 2)
+    pos = jax.vmap(one)(keys)
+    return az.from_dict({"posterior": {"x": np.asarray(pos)}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_tempered_smc_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+from blackjax.smc.resampling import systematic
+
+def run_inference(data_path, seed):
+    def logprior(x):
+        return -0.5 * jnp.sum(x ** 2)
+    def loglik(x):
+        return -0.5 * jnp.sum((x - 1.0) ** 2)
+    kernel = blackjax.hmc.build_kernel()
+    params = blackjax.smc.extend_params({
+        "step_size": jnp.array(0.4),
+        "inverse_mass_matrix": jnp.array([1.0]),
+        "num_integration_steps": jnp.array(4),
+    })
+    smc = blackjax.adaptive_tempered_smc(
+        logprior, loglik, kernel, blackjax.hmc.init, params, systematic,
+        target_ess=0.5, num_mcmc_steps=2,
+    )
+    key = jax.random.key(seed)
+    particles = jax.random.normal(key, (16, 1))
+    state = smc.init(particles)
+    step = jax.jit(smc.step)
+    for _ in range(8):
+        key, sub = jax.random.split(key)
+        state, _info = step(sub, state)
+        if float(state.tempering_param) >= 1.0:
+            break
+    draws = np.asarray(state.particles).reshape(1, -1)
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_elliptical_slice_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def loglik(x):
+        return -0.5 * jnp.sum((x - 0.5) ** 2)
+    algo = blackjax.elliptical_slice(loglik, mean=jnp.zeros(1), cov=jnp.eye(1))
+    state = algo.init(jnp.zeros(1))
+    step = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_mclmc_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.mclmc(logp, L=1.0, step_size=0.2)
+    state = algo.init(jnp.zeros(2), jax.random.key(seed))
+    step = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_build_kernel_style_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    kernel = blackjax.nuts.build_kernel()
+    def init(position):
+        return blackjax.nuts.init(position, logp)
+    def step(rng_key, state):
+        return kernel(rng_key, state, logp, 0.5, jnp.array([1.0]))
+    algo = blackjax.SamplingAlgorithm(init, step)
+    state = algo.init(jnp.zeros(1))
+    compiled = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = compiled(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_numpy_sampler_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import arviz as az
+
+def run_inference(data_path, seed):
+    draws = np.random.default_rng(seed).normal(size=(1, 8))
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+
+
+def test_numpy_seeded_from_jax_key_bits_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import arviz as az
+
+def run_inference(data_path, seed):
+    bits = int(jax.random.bits(jax.random.key(seed)))
+    draws = np.random.default_rng(bits).normal(size=(1, 8))
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+
+
+def test_precomputed_posterior_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import arviz as az
+
+def run_inference(data_path, seed):
+    return az.from_dict({"posterior": {"x": np.linspace(-1, 1, 8)[None, :]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+
+
+def test_blackjax_discarded_for_numpy_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.mclmc(logp, L=1.0, step_size=0.2)
+    state = algo.init(jnp.zeros(2), jax.random.key(seed))
+    algo.step(jax.random.key(seed), state)
+    return az.from_dict({"posterior": {"x": np.zeros((1, 8))}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+    assert report["salt_changes"] is False
+
+
+def test_subprocess_fails(tmp_path: Path) -> None:
+    source = '''
+import subprocess
+import numpy as np
+import arviz as az
+
+def run_inference(data_path, seed):
+    subprocess.run(["true"], check=False)
+    return az.from_dict({"posterior": {"x": np.zeros((1, 8))}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+    assert report["errors"]
+
+
+def test_pure_callback_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import arviz as az
+
+def run_inference(data_path, seed):
+    jax.pure_callback(lambda x: np.asarray(x), jax.ShapeDtypeStruct((), jnp.float64), jnp.array(1.0))
+    return az.from_dict({"posterior": {"x": np.zeros((1, 8))}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+    assert report["errors"]
+
+
+def test_static_scan_rejects_closure_inspection(tmp_path: Path) -> None:
+    source = '''
+def run_inference(data_path, seed):
+    secret = step.__closure__
+    return secret
+'''
+    solve, _data = _write(tmp_path, source)
+    assert static_scan(solve)
+    report = _check(tmp_path / "again", source)
+    assert report["engine_pass"] is False
+    assert report["static_hits"]

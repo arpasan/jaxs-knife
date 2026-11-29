@@ -17,4 +17,4 @@ RUN pip install --upgrade pip && pip install -r /tmp/requirements.lock
 RUN python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 ENV CMDSTAN=/root/.cmdstan/cmdstan-2.39.0
 WORKDIR /work
-CMD ["python", "-c", "import cmdstanpy,pymc,jax,blackjax,numpyro,arviz,numpy,scipy; print(cmdstanpy.cmdstan_version())"]
+CMD ["python", "-c", "import cmdstanpy,pymc,jax,blackjax,arviz,numpy,scipy; print(cmdstanpy.cmdstan_version())"]

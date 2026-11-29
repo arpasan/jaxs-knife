@@ -93,7 +93,8 @@ _MECHANISM_SUBTESTS = {
     "J2": 1,
     "T1": 1,
     "P1": 2,
-    # Outcome-only packs. A process tag is not part of the score or of k.
+    # Posterior comparisons only. The BlackJAX execution check is a
+    # separate axis and is not one of these comparisons.
     "X1": 0,
     "X2": 0,
 }
@@ -118,8 +119,8 @@ _PROMPT_ESTIMANDS = {
     "G1": {"alpha", "beta", "p_new"},
     "T1": {"y_next", "y_future"},
     "P1": {"mu", "tau", "theta"},
-    "X1": {"center", "log_sigma"},
-    "X2": {"center", "log_sigma"},
+    "X1": {"x1", "x2", "abs_x2", "phi", "phi_mean"},
+    "X2": {"mu_0", "mu_1", "mu_2", "phi", "sigma_0", "sigma_1", "sigma_2", "p_stay_0", "p_stay_1", "p_stay_2"},
 }
 
 
@@ -864,13 +865,68 @@ def grade_directory(
         items.append(_item("W", "C-W7", "na", "approximation exempt from chain-count notes", critical=False))
 
     policy = oracle.get("value_policy")
-    return _finish(
+    engine_pass: bool | None = None
+    if pack in {"X1", "X2"}:
+        # A folder with no draws is unevidenced. The engine item is a
+        # science failure only once a posterior file is present.
+        if (trial / "inference_data.nc").is_file():
+            engine_pass, engine_evidence = _grade_engine(trial, pack)
+            items.append(
+                _item(
+                    "S",
+                    "C-S-engine",
+                    "pass" if engine_pass else "fail",
+                    engine_evidence,
+                    code=None if engine_pass else "S-ENGINE",
+                    critical=True,
+                )
+            )
+        else:
+            engine_pass = False
+    result = _finish(
         items,
         pack,
         screened=bool(oracle.get("screened", pack in {"E1", "H1", "A1", "K1", "J1", "M1"})),
         familywise_k=familywise_k,
         value_policy=str(policy) if isinstance(policy, str) and policy else None,
     )
+    if pack in {"X1", "X2"}:
+        posterior_items = [row for row in items if row.get("id") != "C-S-engine"]
+        result["posterior_pass"] = rollup(posterior_items) == "pass"
+        result["engine_pass"] = bool(engine_pass)
+    return result
+
+
+def _grade_engine(trial: Path, pack: str) -> tuple[bool, str]:
+    """Run solve.py under the BlackJAX harness. Absence is an engine failure."""
+    solve_py = trial / "solve.py"
+    if not solve_py.is_file():
+        return False, "solve.py is absent"
+    data_path = None
+    for name in ("data.npz", "data.json", "data.csv"):
+        candidate = trial / name
+        if candidate.is_file():
+            data_path = candidate
+            break
+    if data_path is None:
+        return False, "no data file next to solve.py"
+    from .engine_harness import run_engine_check
+
+    try:
+        report = run_engine_check(solve_py, data_path, seed=pack_seed(pack), timeout_s=900.0)
+    except Exception as exc:  # noqa: BLE001 — the harness must not crash the grader
+        return False, f"engine harness failed: {exc}"
+    if report.get("engine_pass"):
+        return True, f"BlackJAX step ran; salt changed the draws; steps={report.get('steps')}"
+    reason = report.get("errors") or report.get("static_hits") or []
+    return False, "engine check failed: " + json.dumps(
+        {key: report.get(key) for key in ("repeat_ok", "salt_changes", "steps", "built", "n_draws", "static_hits", "errors")}
+    )
+
+
+def pack_seed(pack: str) -> int:
+    """Stable grading seed. Not a posterior seed the solver is told to use."""
+    return {"X1": 20261128, "X2": 20261129}.get(pack, 1)
 
 
 _NAMED_INTERVAL_TYPES = {
@@ -2221,6 +2277,11 @@ def _with_ordered_components(post: Mapping[str, np.ndarray]) -> dict[str, np.nda
 def _lookup_draws(post: Mapping[str, np.ndarray], name: str) -> np.ndarray | None:
     if name in post:
         return post[name]
+    if name.startswith("phi_") and name[4:].isdigit() and "phi" in post:
+        index = int(name[4:]) - 1
+        arr = np.asarray(post["phi"], dtype=float)
+        if arr.ndim >= 1 and arr.shape[-1] > index:
+            return arr[..., index]
     if name.startswith("theta") and name[5:].isdigit() and "theta" in post:
         index = int(name[5:]) - 1
         arr = np.asarray(post["theta"], dtype=float)

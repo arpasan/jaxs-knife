@@ -14,11 +14,13 @@ from v2.score_arm import inspect_binding
 REPO = Path(__file__).resolve().parents[2]
 SUITE_V2 = REPO / ".local" / "cycle2-sealed-suite-v2"
 SUITE_V3 = REPO / ".local" / "cycle2-sealed-suite-v3"
-SUITE = REPO / ".local" / "cycle2-sealed-suite-v4"
+SUITE_V4 = REPO / ".local" / "cycle2-sealed-suite-v4"
+SUITE = REPO / ".local" / "cycle2-sealed-suite-v5"
 MAINTENANCE = REPO / ".local" / "cycle2-sealed-maintenance"
 HISTORICAL = REPO / ".local" / "cycle2-sealed-084ab6cc"
 SUITE_V2_MANIFEST = "794ff2bd13bc392b5e57b4ff79caf63c165d2a10ccfeaef359c722bc6038ffe4"
 SUITE_V3_MANIFEST = "653482ec445bb83b85e77e8b60b0d4c2031393fc257cacb424522abb6d4b17cd"
+SUITE_V4_MANIFEST = "449f109a45432a0bcf59354d45e8361e0bdb70c275173cb6d999baf709c3c269"
 MAINTENANCE_MANIFEST = "0f53ab2d4142687c98fce3dd88ef0f92322c2accf02e3cd220601b09e78c024a"
 HISTORICAL_MANIFEST = "28052fc734dd10e8a49cadcc1b99fe28afbf3b457b293e5f2c205c99a2eadac4"
 
@@ -46,14 +48,28 @@ def test_suite_v3_stays_the_superseded_seal() -> None:
     assert binding["ok"] is False
 
 
-def test_suite_v4_binds_the_current_checkout() -> None:
-    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    assert digest not in {SUITE_V2_MANIFEST, SUITE_V3_MANIFEST}
-    assert digest.encode() not in raw
+def test_suite_v4_stays_the_superseded_seal() -> None:
+    raw = (SUITE_V4 / "FREEZE_MANIFEST.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SUITE_V4_MANIFEST
+    assert SUITE_V4_MANIFEST.encode() not in raw
     manifest = json.loads(raw)
     assert manifest["suite_revision"] == "v4-2026-11-27"
     assert manifest["supersedes"] == SUITE_V3_MANIFEST
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V4)
+    assert binding["ok"] is False
+
+
+def test_suite_v5_binds_the_current_checkout() -> None:
+    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest not in {SUITE_V2_MANIFEST, SUITE_V3_MANIFEST, SUITE_V4_MANIFEST}
+    assert digest.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v5-2026-11-28"
+    assert manifest["supersedes"] == SUITE_V4_MANIFEST
+    assert manifest["status"] == "pending-review"
+    assert manifest["run_ready"] is False
+    assert manifest["solvers_launched"] is False
     assert manifest["arms"] == [
         "off-grok",
         "off-opus",
@@ -64,8 +80,10 @@ def test_suite_v4_binds_the_current_checkout() -> None:
     ]
     assert "X1/oracle.json" in manifest["sealed_files"]
     assert "X2/oracle.json" in manifest["sealed_files"]
-    assert "frozen-inputs/X1/data.json" in manifest["sealed_files"]
+    assert "frozen-inputs/X1/data.npz" in manifest["sealed_files"]
+    assert "frozen-inputs/X1/data.json" not in manifest["sealed_files"]
     assert "frozen-inputs/X1/data.csv" not in manifest["sealed_files"]
+    assert "evals/l2/v2/engine_harness.py" in manifest["public_hashes"]
     binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE)
     assert binding["ok"] is True, binding["failures"]
     assert binding["failures"] == []

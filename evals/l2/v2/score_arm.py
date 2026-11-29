@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v4"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v5"
 _CODE_ROOT = L2.parents[1]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
 _SCORER_REL = "evals/l2/v2/score_arm.py"

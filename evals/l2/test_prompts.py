@@ -84,6 +84,8 @@ def test_pack_prompts_do_not_name_the_skill() -> None:
     for path in prompts:
         text = path.read_text(encoding="utf-8").lower()
         for token in FORBIDDEN:
+            if token == "blackjax" and path.parent.name in {"X1", "X2"}:
+                continue
             assert token not in text, f"{path}: contains {token}"
         if path.parent.name != "P1":
             assert "half-normal" not in text

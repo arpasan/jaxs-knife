@@ -112,4 +112,11 @@ def summarize_arm(grades: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
             if grades[pack_id].get("value_policy") in {"unresolved", "undefined"}
             or grades[pack_id].get("unresolved_value_gates")
         ],
+        "x_axes": {
+            pack_id: {
+                "posterior_pass": grades[pack_id].get("posterior_pass"),
+                "engine_pass": grades[pack_id].get("engine_pass"),
+            }
+            for pack_id in ("X1", "X2")
+        },
     }

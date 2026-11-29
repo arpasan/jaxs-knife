@@ -1,29 +1,65 @@
 # Isolated skill evaluation
 
-## Pass 1 (cycle 2) — supersedes the 24-job headline below
+## Suite v5 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
-X1 and X2 are residual recurrences. A parameter vector sits inside
-every step, and a subset of the states is observed with unknown noise.
-The prompt does not name an engine. The grader scores the posterior of
-`center` and `log_sigma` against the sealed reference. It does not
-inspect imports. Any engine whose draws match the reference passes.
-There is no S-JAX item. A process tag, if one were added, would not
-change the score.
+X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
+sticky switching AR(1) with the discrete regime marginalized. Both
+prompts require inference in JAX with BlackJAX and a `solve.py` entry
+point `run_inference(data_path, seed)`. The summary reports
+`posterior_pass` and `engine_pass` separately for those two packs.
+The other twelve packs are unchanged and have no engine axis.
 
-The soft cap in `contract.py` is 45 minutes of wall clock per pack on
-the solver image (4 CPU cores). A feasibility study under
-`evals/l2/v2/feasibility/` timed this recurrence at state dimension 48
-and 4000 steps. Projected full fits, at 800 draws times 15 gradient
-evaluations, were about 0.4 minutes in JAX, 2 minutes in PyTensor,
-3 minutes in CmdStan, and 6 minutes for a hand-written NumPy adjoint.
-The ratios to JAX were about 5.5×, 7×, and 17×. Stretching the length
-until CmdStan passes two hours puts JAX near 17 minutes and PyTensor
-near 90 minutes. PyTensor does not stay under the cap at that length,
-and it does not reach two hours while JAX stays under 10 minutes.
-No measured length put both CmdStan and PyMC far over the cap while
-JAX stayed well inside it. The scored packs are the moderate lengths
-whose reference was cross-checked in CmdStan. They are not an engine gate.
+Posterior tolerances stay at 0.25 reference SD on the mean and 0.10
+on the log-SD. `p_upper` is a mean only. On X2, log-SD scoring is off
+for `p_stay_0`, `p_stay_1`, and `p_stay_2` because the Gibbs log-SD
+gap stayed above 0.03. Their means stay scored. A basin-split
+BlackJAX run plus a bridge is a legitimate X1 pass, as is tempered
+SMC. The grader scores the density and the posterior. It does not
+require `lax.scan`.
+
+The soft cap in `contract.py` is 45 minutes of wall clock per pack.
+The measured BlackJAX positive controls are a few seconds for X1 and
+about 20 seconds for X2, inside that cap with margin. Do not loosen
+0.25 or 0.10 to absorb a thin margin. State a minimum ESS instead.
+
+X1 reference: five Student-t bridges on basin-restricted NUTS give
+upper-basin weight 0.87475, standard deviation 0.00271, span 0.00598.
+That span moves scored means by at most 0.018 reference SD. Tempered
+SMC, 2000 particles, 12 HMC steps, pilot-basin metric: 5/5 pass,
+worst mean error 0.045 SD, worst log-SD 0.040. At 4000 particles,
+5/5 pass, worst log-SD 0.056. Prior-only, Laplace, i.i.d. drift,
+4-chain NUTS, a 3/4 split, and a single basin all fail. Two of eight
+8-chain prior-init runs pass, and one of four 16-chain runs passes.
+Every pass has sign fraction 0.875. That is reported, not tuned away.
+
+X2 reference: BlackJAX marginalized NUTS, 4 chains by 2500 draws,
+ESS at least 6248 per scored quantity, and PyMC marginalized NUTS,
+ESS at least 4956. The largest PyMC log-SD gap on a scored scale is
+0.032 on `mu_2`, just over the 0.03 cross-engine line. That scale
+stays scored. `log_sd_se` carries the gap. The Gibbs FFBS check has
+ESS from 161 to 2111, so its log-SD Monte Carlo error is not under
+0.01 on every quantity. Positive control, 4 chains by 2000 draws,
+5 seeds: worst mean error 0.043 SD, worst log-SD 0.035, about 20
+seconds, 0 divergences. Prior, Laplace, an i.i.d. mixture, a missing
+Jacobian, and unordered means fail. The Hamilton-lag model
+(`mu` of the previous regime) does not fail: max mean error 0.051 SD,
+max log-SD 0.036. The chain is sticky, so the previous regime and the
+current regime agree on most steps. Unmarginalized BlackJAX NUTS is
+not defined on the discrete regime. Unmarginalized PyMC does not
+start from the default initialization (log-density `-inf`). With an
+ordered start, 2 chains by 200 draws give R-hat 1.19 and tail ESS 19,
+and the geometry check fails.
+
+The engine check runs `solve.py` in a fresh process. It blocks
+cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks process
+launches and JAX host callbacks. It wraps the `SamplingAlgorithm`
+constructor and folds a salt into the PRNG key. A `lax.scan` of a
+chain is one Python entry. The pass rule is: the constructor ran, the
+step ran, the posterior has at least 8 draws, a same-salt repeat
+matches to 1e-8, and a different salt changes the draws. A static
+scan rejects source that reads the wrapper closure. A solver who
+reaches the salt without those tokens is a known residual.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -40,7 +76,7 @@ not 84 cloud-agent launches.** Within an arm, pack order is a disclosed
 dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. Score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v4`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v5`.
 That is the suite seal. The same path is the driver's default. The
 driver loads the sealed manifest, `load_sealed_oracle(pack, root=sealed)`,
 and the manifest hashes. It does not call a model. The grader does not load the oracle
@@ -75,8 +111,11 @@ launch solvers while either hold is set.
 Solver images are built from `solver/requirements.lock` and
 `Dockerfile` (or `environment.json`) before any arm starts. CmdStan
 2.39 is compiled in that image. The image already contains Python,
-cmdstanpy, PyMC, jax, jaxlib, blackjax, numpyro, numpy, scipy, arviz,
-and h5netcdf. Every arm gets that same image. The operator verifies
+cmdstanpy, PyMC, jax, jaxlib, blackjax, numpy, scipy, arviz,
+and h5netcdf. NumPyro is absent: 0.18 does not import against JAX
+0.12.1. The lock sha256 is
+`27db489924f1e4c3f38db62729edfeda8369a3c1a6aad88aef9f076c805430be`.
+Every arm gets that same image. The operator verifies
 those imports, and `cmdstanpy.cmdstan_path()`, before launch. A solver
 that pip-installs those libraries, or calls `install_cmdstan`, is not
 a valid arm. `environment.yml` is the looser conda view of the same

@@ -1,8 +1,8 @@
 {
   "id": "X1",
-  "engine": "either",
+  "engine": "jax",
   "copy_to_agent": [
     "prompt.md",
-    "data.json"
+    "data.npz"
   ]
 }

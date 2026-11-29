@@ -75,6 +75,9 @@ def prepare_arms(dest: Path | None = None) -> dict[str, Any]:
         1 for arm in ARMS if arm not in ON_ARMS for _ in (root / arm).rglob("SKILL.md")
     )
     receipt["off_has_no_skill"] = receipt["off_skill_count"] == 0
+    receipt["workspace_unit"] = "pack"
+    receipt["openings"] = len(ARMS) * len(PACK_IDS)
+    receipt["skill_location"] = "<arm>/<pack>/.cursor/skills/jaxs-knife"
     return receipt
 
 

@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v12"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v13"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -409,6 +409,105 @@ def test_condition_on_and_off(tmp_path: Path) -> None:
     shutil.copytree(repo / "jaxs-knife", skill)
     assert _skill_mismatch(tmp_path, manifest, condition="on") is None
     assert _skill_mismatch(tmp_path, manifest, condition="off") == "off arm contains a skill directory"
+
+
+def _attest(receipt_path: Path, **overrides: object) -> None:
+    from v2.arm_env_receipt import record_launch_attestation
+
+    fields: dict[str, object] = {
+        "host_cursor_skills_empty": True,
+        "host_cursor_rules_empty": True,
+        "on_pack": "on-grok/E1",
+        "on_skill_listed": True,
+        "off_pack": "off-grok/E1",
+        "off_skill_listed": False,
+    }
+    fields.update(overrides)
+    body: dict[str, object] = {}
+    record_launch_attestation(
+        body,
+        host_cursor_skills_empty=bool(fields["host_cursor_skills_empty"]),
+        host_cursor_rules_empty=bool(fields["host_cursor_rules_empty"]),
+        on_pack=str(fields["on_pack"]),
+        on_skill_listed=bool(fields["on_skill_listed"]),
+        off_pack=str(fields["off_pack"]),
+        off_skill_listed=bool(fields["off_skill_listed"]),
+    )
+    receipt_path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_scope_refuses_arm_cursor_agents_and_rules(tmp_path: Path) -> None:
+    from v2.score_arm import _arm_receipt_problem, _skill_mismatch, skill_tree_sha256
+
+    repo = Path(__file__).resolve().parents[2]
+    manifest = {"skill_tree_sha256": skill_tree_sha256(repo / "jaxs-knife")}
+    arm = tmp_path / "off-grok"
+    pack = arm / "E1"
+    pack.mkdir(parents=True)
+    assert _skill_mismatch(pack, manifest, condition="off") is None
+    (arm / ".cursor").mkdir()
+    assert _skill_mismatch(pack, manifest, condition="off") == "arm contains .cursor"
+    assert _skill_mismatch(pack, manifest, condition="on") == "arm contains .cursor"
+    (arm / ".cursor").rmdir()
+    (arm / "AGENTS.md").write_text("playbook\n", encoding="utf-8")
+    assert _skill_mismatch(pack, manifest, condition="off") == "arm contains AGENTS.md"
+    assert _skill_mismatch(pack, manifest, condition="on") == "arm contains AGENTS.md"
+    (arm / "AGENTS.md").unlink()
+    (pack / "AGENTS.md").write_text("playbook\n", encoding="utf-8")
+    assert _skill_mismatch(pack, manifest, condition="off") == "pack contains AGENTS.md"
+    assert _skill_mismatch(pack, manifest, condition="on") == "pack contains AGENTS.md"
+    (pack / "AGENTS.md").unlink()
+    (arm / ".cursor" / "rules").mkdir(parents=True)
+    assert _skill_mismatch(pack, manifest, condition="off") == "arm contains .cursor/rules"
+    assert _skill_mismatch(pack, manifest, condition="on") == "arm contains .cursor/rules"
+    (arm / ".cursor" / "rules").rmdir()
+    (arm / ".cursor").rmdir()
+    skill = pack / ".cursor" / "skills" / "jaxs-knife"
+    __import__("shutil").copytree(repo / "jaxs-knife", skill)
+    (pack / ".cursor" / "rules").mkdir()
+    assert _skill_mismatch(pack, manifest, condition="on") == "pack contains .cursor/rules"
+    assert _skill_mismatch(pack, manifest, condition="off") == "pack contains .cursor/rules"
+    (pack / ".cursor" / "rules").rmdir()
+    assert _skill_mismatch(pack, manifest, condition="on") is None
+    assert _arm_receipt_problem(arm) == "arm receipt does not attest empty host skills and rules"
+    _attest(arm / "arm_receipt.json", host_cursor_skills_empty=False)
+    assert _arm_receipt_problem(arm) == "arm receipt does not attest empty host skills"
+    _attest(arm / "arm_receipt.json", host_cursor_rules_empty=False)
+    assert _arm_receipt_problem(arm) == "arm receipt does not attest empty host rules"
+    _attest(arm / "arm_receipt.json", on_skill_listed=False)
+    assert _arm_receipt_problem(arm) == "arm receipt skill probe does not confirm the on and off listings"
+    _attest(arm / "arm_receipt.json", off_skill_listed=True)
+    assert _arm_receipt_problem(arm) == "arm receipt skill probe does not confirm the on and off listings"
+    _attest(arm / "arm_receipt.json", on_pack="  ")
+    assert _arm_receipt_problem(arm) == "arm receipt skill probe does not name the on pack"
+    _attest(arm / "arm_receipt.json")
+    assert _arm_receipt_problem(arm) is None
+
+
+def test_score_arm_refuses_a_missing_host_attestation(tmp_path: Path) -> None:
+    from v2.score_arm import score_arm
+
+    arm = tmp_path / "off-grok"
+    arm.mkdir()
+    summary = score_arm(
+        arm,
+        sealed=SUITE,
+        code_root=Path(__file__).resolve().parents[2],
+        condition="off",
+        allow_not_run_ready=True,
+    )
+    assert summary["scope_refusal"] == "arm receipt does not attest empty host skills and rules"
+    assert summary["packs"]["E1"]["status"] == "unresolved"
+    _attest(arm / "arm_receipt.json")
+    graded = score_arm(
+        arm,
+        sealed=SUITE,
+        code_root=Path(__file__).resolve().parents[2],
+        condition="off",
+        allow_not_run_ready=True,
+    )
+    assert "scope_refusal" not in graded
+    assert graded["packs"]["E1"]["status"] == "unresolved"
 
 
 def test_adaptive_tempered_smc_label_is_particle(tmp_path: Path) -> None:

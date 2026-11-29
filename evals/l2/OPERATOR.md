@@ -46,11 +46,14 @@ the CO before any arm starts.
    `Proceed with your best judgment; no further input is available.`
 8. Do not describe an off arm as blind. Say what was actually withheld.
 
-Six workspaces times fourteen packs is 84 logical scored attempts inside
-those six workspaces. It is not 84 cloud-agent launches. The six arms
-are off Grok 4.7 (High Fast), off Opus 5.5 (Medium), off Gemini 4 Neon
-(High), on Grok 4.7 (High Fast), on Opus 5.5 (Medium), and on Gemini 4
-Neon (High). Do not add automatic infrastructure reruns.
+Each pack folder is its own Cursor workspace. Six arms times fourteen
+packs is 84 openings. `<workspace>` is the pack folder, so `prompt.md`
+is in that folder and, on an on arm, the skill at
+`<arm>/<pack>/.cursor/skills/jaxs-knife` is
+`<workspace>/.cursor/skills/jaxs-knife`. The six arms are off Grok 4.7
+(High Fast), off Opus 5.5 (Medium), off Gemini 4 Neon (High), on Grok
+4.7 (High Fast), on Opus 5.5 (Medium), and on Gemini 4 Neon (High).
+Do not add automatic infrastructure reruns.
 
 ## Historical six-pack checklist
 
@@ -76,18 +79,29 @@ the reported 94% interval.
    `workspace.py` copies, and the seal's `skill_tree_sha256` must match
    that copy. The grader tree is a separate folder, not a sibling of
    the six arms.
-3. Six solver windows, in order: off Grok 4.7 (High Fast), off Opus 5.5
-   (Medium), off Gemini 4 Neon (High), on Grok 4.7 (High Fast), on Opus
-   5.5 (Medium), on Gemini 4 Neon (High). Pick that model and that
-   effort in the Cursor model menu. File → Open Folder on that sealed
-   tree. New chat. Paste the prompt for that tree.
+3. Eighty-four openings, in arm order: off Grok 4.7 (High Fast), off
+   Opus 5.5 (Medium), off Gemini 4 Neon (High), on Grok 4.7 (High Fast),
+   on Opus 5.5 (Medium), on Gemini 4 Neon (High). Pick that model and
+   that effort in the Cursor model menu. File → Open Folder on the pack
+   folder, not on the arm and not on this clone. `prompt.md` is in that
+   folder. New chat. Paste the launch sentence.
+   Before the first launch, open one on-arm pack and one off-arm pack
+   as a dummy probe. The skill is listed in the on pack and absent in
+   the off pack. Record that probe, and attest that host
+   `~/.cursor/skills` and `~/.cursor/rules` were empty, with
+   `record_launch_attestation` in `evals/l2/v2/arm_env_receipt.py`.
+   Write the mapping to `<arm>/arm_receipt.json` at the arm root, not
+   inside the pack. Scoring requires that file.
 4. Score each arm from the repository root, with no `PYTHONPATH` set:
 
-   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v12 --manifest-sha256 <published digest> --condition on`
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v13 --manifest-sha256 <published digest> --condition on`
 
    Use `--condition off` for an off arm. `on` requires the skill at the
-   sealed `skill_tree_sha256`. `off` requires no `.cursor/skills`.
-   Anything else is unresolved for that pack.
+   sealed `skill_tree_sha256` inside the pack. `off` requires no
+   `.cursor/skills`. Both refuse `<arm>/.cursor`, `<arm>/AGENTS.md`,
+   a pack `AGENTS.md`, and `.cursor/rules` on the arm or the pack.
+   Anything else is unresolved for that pack. The arm receipt must
+   attest empty host skills and rules, and it must record the probe.
 
    Arms run on CPU. The harness sets `JAX_PLATFORMS=cpu`. The 1e-8
    same-seed repeat is a CPU statement.

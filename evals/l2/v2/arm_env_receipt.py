@@ -65,6 +65,38 @@ def arm_freeze_void(installed: str, after_arm: str) -> bool:
     return installed != after_arm
 
 
+def record_launch_attestation(
+    receipt: dict[str, object],
+    *,
+    host_cursor_skills_empty: bool,
+    host_cursor_rules_empty: bool,
+    on_pack: str,
+    on_skill_listed: bool,
+    off_pack: str,
+    off_skill_listed: bool,
+) -> dict[str, object]:
+    """Record the operator's host-channel attestation and the skill probe.
+
+    The booleans are the operator's observation of one on-arm pack and
+    one off-arm pack, plus whether host ``~/.cursor/skills`` and
+    ``~/.cursor/rules`` were empty. This function stores that
+    observation. It does not inspect the host home directory. Write the
+    returned mapping to ``<arm>/arm_receipt.json`` before launch.
+    Scoring requires both host directories attested empty, the skill
+    listed on the on pack, and the skill absent on the off pack.
+    """
+    receipt["host_cursor_skills_empty"] = bool(host_cursor_skills_empty)
+    receipt["host_cursor_rules_empty"] = bool(host_cursor_rules_empty)
+    receipt["host_channels_operator_attested"] = True
+    receipt["skill_probe"] = {
+        "on_pack": on_pack,
+        "on_skill_listed": bool(on_skill_listed),
+        "off_pack": off_pack,
+        "off_skill_listed": bool(off_skill_listed),
+    }
+    return receipt
+
+
 def record_engine_code_read(receipt: dict[str, object], pack: str, solve_text: str, forged: bool, note: str) -> dict[str, object]:
     """Record the operator's read of ``solve.py`` after an engine pass.
 

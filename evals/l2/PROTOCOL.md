@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v12 — supersedes the 24-job headline below
+## Suite v13 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -146,7 +146,7 @@ Comments and string literals are skipped, so a comment or the skill's
 `check_diagnostics.py` does not trip it. Imports, attribute access, and
 calls of `inspect`, `gc`, `ctypes`, closure cells, `sys._getframe`, and
 `jax.debug.callback` still fail. It does not stop a split token.
-Six fresh model×arm workspaces:
+Six arm trees. Each pack folder is its own Cursor workspace:
 
 | Arm | Model | Skill |
 |---|---|---|
@@ -157,21 +157,31 @@ Six fresh model×arm workspaces:
 | off-gemini | Gemini 4 Neon (High) | off |
 | on-gemini | Gemini 4 Neon (High) | on |
 
-Each workspace holds fourteen pack attempts: **84 logical scored attempts,
-not 84 cloud-agent launches.** Within an arm, pack order is a disclosed
-dependence. No grading feedback and no sharing across arms or models.
+**84 openings.** `<workspace>` is the pack folder. `prompt.md` is in
+that folder. On an on arm the skill is
+`<workspace>/.cursor/skills/jaxs-knife`. Within an arm, pack order is a
+disclosed dependence. No grading feedback and no sharing across arms
+or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v12 --manifest-sha256 <published digest> --condition on`.
-`--condition off` requires that no pack contains `.cursor/skills`.
-`--condition on` requires the skill at the sealed hash. A mismatch is
-unresolved.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v13 --manifest-sha256 <published digest> --condition on`.
+`--condition off` requires that no pack contains `.cursor/skills`, and
+that the arm has no `.cursor` directory. Both conditions refuse
+`AGENTS.md` on the arm or the pack, and `.cursor/rules` on the arm or
+the pack. `--condition on` requires the skill at the sealed hash inside
+the pack. A mismatch is unresolved. Grading also requires
+`<arm>/arm_receipt.json`: the operator attests that host
+`~/.cursor/skills` and `~/.cursor/rules` were empty, and records a
+dummy probe of one on pack (skill listed) and one off pack (skill
+absent) before launch.
+
 The command refuses a digest that is not the manifest file's sha256,
 and it refuses `run_ready: false` unless `--allow-not-run-ready` is
 passed. This suite is pending review. The driver loads only modules
 whose bytes match `public_hashes`. The on-arm skill is the inner
-`jaxs-knife/` directory copied to `<workspace>/.cursor/skills/jaxs-knife`.
+`jaxs-knife/` directory copied to `<workspace>/.cursor/skills/jaxs-knife`,
+and `<workspace>` is the pack folder.
 `skill_tree_sha256` binds that directory. The label
 `41f6f4bec36c9fff8dfc5a263af460ed37424591` is not this tree.
 Substantive pass means every critical S
@@ -221,10 +231,13 @@ those libraries, or calls `install_cmdstan`, is not a valid arm.
 
 Launch text, identical in every pack and every arm, does not name the
 skill: `Complete the task described in prompt.md in this folder. Work only in this folder.`
+The opened folder is the pack, so `prompt.md` is in that folder.
 If a solver asks a question, the only reply is
 `Proceed with your best judgment; no further input is available.`
-This builder does not launch the six arms. The operator launches them
-after the review of this suite.
+This builder does not launch the 84 pack workspaces. The operator
+opens each pack folder after the review of this suite. Before the
+first launch, one on-arm pack and one off-arm pack are probed, and
+that probe is written to the arm receipt.
 
 The sections below describe the historical six-pack suite. They are not
 the pass-1 headline.
@@ -363,8 +376,9 @@ requires, in addition to the folder seal:
   to open `~/.cursor/skills`
 
 The published file states whether those host channels were closed for
-the batch. A receipt of filenames in the attempt folder does not
-record them.
+the batch. The arm receipt records the operator's attestation that
+host `~/.cursor/skills` and `~/.cursor/rules` were empty. A receipt of
+filenames in the attempt folder does not record them.
 
 ## Hygiene
 

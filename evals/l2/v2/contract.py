@@ -34,7 +34,7 @@ PACK_IDS = ("E1", "H1", "A1", "K1", "J1", "M1", "J2", "H2", "H3", "G1", "T1", "P
 OLD_PACK_IDS = ("E1", "H1", "A1", "K1", "J1", "M1")
 NEW_PACK_IDS = ("J2", "H2", "H3", "G1", "T1", "P1", "X1", "X2")
 
-# Six model×arm workspaces. One attempt per pack. Not one launch per pack.
+# Six arm trees. Each pack folder is its own workspace: 84 openings.
 ARMS = ("off-grok", "off-opus", "off-gemini", "on-grok", "on-opus", "on-gemini")
 ON_ARMS = ("on-grok", "on-opus", "on-gemini")
 ARM_MODELS = {

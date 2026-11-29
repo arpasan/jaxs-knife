@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v12"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v13"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",
@@ -224,6 +224,15 @@ def score_arm(
     if hashes is None:
         grades = {pack_id: _closed(pack_id, "sealed_files entry is not a sha256") for pack_id in PACK_IDS}
         return _summary(grades, manifest_path, binding)
+    if condition in {"on", "off"}:
+        receipt_problem = _arm_receipt_problem(Path(arm))
+        if receipt_problem:
+            grades = {pack_id: _closed(pack_id, receipt_problem) for pack_id in PACK_IDS}
+            summary = _summary(grades, manifest_path, binding)
+            summary["manifest_sha256"] = actual_digest
+            summary["grader_versions"] = pin_versions
+            summary["scope_refusal"] = receipt_problem
+            return summary
     grades: dict[str, Any] = {}
     for pack_id in PACK_IDS:
         trial = Path(arm) / pack_id
@@ -270,13 +279,19 @@ def _skill_mismatch(
     *,
     condition: str | None = None,
 ) -> str | None:
-    """Check the arm condition against the sealed skill tree.
+    """Check the pack workspace against the sealed skill tree.
 
-    ``on`` requires ``.cursor/skills/jaxs-knife`` at ``skill_tree_sha256``.
-    ``off`` requires no ``.cursor/skills`` directory. A mismatch is
+    ``trial`` is one pack folder. Its parent is the arm. ``on`` requires
+    ``.cursor/skills/jaxs-knife`` at ``skill_tree_sha256`` inside that
+    pack. ``off`` requires no ``.cursor/skills`` directory. Both refuse
+    ``AGENTS.md`` and ``.cursor/rules`` on the arm and on the pack, and
+    both refuse a ``.cursor`` directory on the arm. A mismatch is
     unresolved, not a science fail. ``None`` keeps the older check,
     which only inspects a skill directory that is already present.
     """
+    scope = _scope_problem(trial, condition)
+    if scope:
+        return scope
     skill = trial / ".cursor" / "skills" / "jaxs-knife"
     skills_root = trial / ".cursor" / "skills"
     if condition == "off":
@@ -299,6 +314,65 @@ def _skill_mismatch(
         return None
     if skill_tree_sha256(skill) != expected:
         return "on-arm skill tree does not match the sealed skill hash"
+    return None
+
+
+def _scope_problem(trial: Path, condition: str | None) -> str | None:
+    """Refuse stray playbooks outside the pack skill copy.
+
+    The opened workspace is the pack folder. An arm-level ``.cursor``
+    would apply if that arm folder were opened instead. ``AGENTS.md``
+    and ``.cursor/rules`` apply inside whichever of those folders is
+    opened.
+    """
+    if condition not in {"on", "off"}:
+        return None
+    arm = trial.parent
+    if (arm / "AGENTS.md").exists():
+        return "arm contains AGENTS.md"
+    if (trial / "AGENTS.md").exists():
+        return "pack contains AGENTS.md"
+    if (arm / ".cursor" / "rules").exists():
+        return "arm contains .cursor/rules"
+    if (trial / ".cursor" / "rules").exists():
+        return "pack contains .cursor/rules"
+    if (arm / ".cursor").exists():
+        return "arm contains .cursor"
+    return None
+
+
+def _arm_receipt_problem(arm: Path) -> str | None:
+    """Require the operator attestation and the skill-probe record.
+
+    ``arm/arm_receipt.json`` is written before launch, at the arm root,
+    not inside a pack. Host ``~/.cursor/skills`` and ``~/.cursor/rules``
+    must be attested empty. The probe must name one on pack where the
+    skill was listed and one off pack where it was absent.
+    """
+    path = arm / "arm_receipt.json"
+    if not path.is_file():
+        return "arm receipt does not attest empty host skills and rules"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return "arm receipt does not attest empty host skills and rules"
+    if not isinstance(payload, dict) or payload.get("host_channels_operator_attested") is not True:
+        return "arm receipt does not attest empty host skills and rules"
+    if payload.get("host_cursor_skills_empty") is not True:
+        return "arm receipt does not attest empty host skills"
+    if payload.get("host_cursor_rules_empty") is not True:
+        return "arm receipt does not attest empty host rules"
+    probe = payload.get("skill_probe")
+    if not isinstance(probe, dict):
+        return "arm receipt has no skill probe"
+    on_pack = probe.get("on_pack")
+    off_pack = probe.get("off_pack")
+    if not isinstance(on_pack, str) or not on_pack.strip():
+        return "arm receipt skill probe does not name the on pack"
+    if not isinstance(off_pack, str) or not off_pack.strip():
+        return "arm receipt skill probe does not name the off pack"
+    if probe.get("on_skill_listed") is not True or probe.get("off_skill_listed") is not False:
+        return "arm receipt skill probe does not confirm the on and off listings"
     return None
 
 

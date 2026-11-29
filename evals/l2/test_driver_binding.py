@@ -22,7 +22,7 @@ from v2.score_arm import (
 )
 
 SEALED = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed"
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v14"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v15"
 CODE_ROOT = Path(__file__).resolve().parents[2]
 _NOT_ON_SCORE_PATH = (
     "evals/l2/v2/calibrate.py",

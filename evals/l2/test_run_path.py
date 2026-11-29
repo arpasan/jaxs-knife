@@ -29,6 +29,41 @@ def test_skill_hash_ignores_ds_store_and_appledouble(tmp_path: Path) -> None:
     assert skill_tree_sha256(dest) != plain
 
 
+def test_on_pack_ignores_cursor_and_finder_artifacts(tmp_path: Path) -> None:
+    from v2.score_arm import _skill_mismatch, skill_tree_sha256
+
+    manifest = {"skill_tree_sha256": skill_tree_sha256(REPO / "jaxs-knife")}
+    arm = tmp_path / "on-grok"
+    pack = arm / "E1"
+    pack.mkdir(parents=True)
+    shutil.copytree(REPO / "jaxs-knife", pack / ".cursor" / "skills" / "jaxs-knife")
+    cursor = pack / ".cursor"
+    (cursor / ".DS_Store").write_bytes(b"finder")
+    (cursor / "._skills").write_bytes(b"apple")
+    (cursor / "plans").mkdir()
+    (cursor / "plans" / "note.md").write_text("plan\n", encoding="utf-8")
+    (cursor / "debug.log").write_text("log\n", encoding="utf-8")
+    (cursor / "debug-9f.log").write_text("log\n", encoding="utf-8")
+    skills = cursor / "skills"
+    (skills / ".DS_Store").write_bytes(b"finder")
+    (skills / "._jaxs-knife").write_bytes(b"apple")
+    (skills / "plans").mkdir()
+    (skills / "debug.log").write_text("log\n", encoding="utf-8")
+    assert _skill_mismatch(pack, manifest, condition="on") is None
+    off = tmp_path / "off-grok" / "E1"
+    off.mkdir(parents=True)
+    (off / ".cursor" / "skills").mkdir(parents=True)
+    (off / ".cursor" / "skills" / ".DS_Store").write_bytes(b"finder")
+    (off / ".cursor" / "plans").mkdir()
+    (off / ".cursor" / "debug.log").write_text("log\n", encoding="utf-8")
+    assert _skill_mismatch(off, manifest, condition="off") is None
+    (skills / "other-skill").mkdir()
+    assert _skill_mismatch(pack, manifest, condition="on") == "on arm contains a skill other than jaxs-knife"
+    (skills / "other-skill").rmdir()
+    (cursor / "rules").mkdir()
+    assert _skill_mismatch(pack, manifest, condition="on") == "pack contains .cursor/rules"
+
+
 def test_scope_refuses_other_skill_and_rule_dirs(tmp_path: Path) -> None:
     from v2.score_arm import _skill_mismatch, skill_tree_sha256
 

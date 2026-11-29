@@ -24,7 +24,9 @@ SUITE_V10 = REPO / ".local" / "cycle2-sealed-suite-v10"
 SUITE_V11 = REPO / ".local" / "cycle2-sealed-suite-v11"
 SUITE_V12 = REPO / ".local" / "cycle2-sealed-suite-v12"
 SUITE_V13 = REPO / ".local" / "cycle2-sealed-suite-v13"
-SUITE = REPO / ".local" / "cycle2-sealed-suite-v14"
+SUITE_V14 = REPO / ".local" / "cycle2-sealed-suite-v14"
+SUITE = REPO / ".local" / "cycle2-sealed-suite-v15"
+SUITE_V14_MANIFEST = "acc42ba2ff28692871feee673247bf698a5c5288b091356d10e955c32188d42f"
 SUITE_V13_MANIFEST = "65ec7c7a95f05ae864c40b157a3cab675fae4a016936a667dd343aa72ca00298"
 SUITE_V12_MANIFEST = "458cd925e268144f0c4b444c7c7e1e9b6a9f1c224e07ebbe2216e9a6edb94327"
 SUITE_V11_MANIFEST = "081a20e582d7df2b9075ca2cd3371e1bf357be9073e1042a61ebe2ca7fc9c7f8"
@@ -176,7 +178,18 @@ def test_suite_v13_stays_the_superseded_seal() -> None:
     assert binding["ok"] is False
 
 
-def test_suite_v14_binds_the_current_checkout() -> None:
+def test_suite_v14_stays_the_superseded_seal() -> None:
+    raw = (SUITE_V14 / "FREEZE_MANIFEST.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SUITE_V14_MANIFEST
+    assert SUITE_V14_MANIFEST.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v14-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V13_MANIFEST
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V14)
+    assert binding["ok"] is False
+
+
+def test_suite_v15_binds_the_current_checkout() -> None:
     raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     assert digest not in {
@@ -192,11 +205,12 @@ def test_suite_v14_binds_the_current_checkout() -> None:
         SUITE_V11_MANIFEST,
         SUITE_V12_MANIFEST,
         SUITE_V13_MANIFEST,
+        SUITE_V14_MANIFEST,
     }
     assert digest.encode() not in raw
     manifest = json.loads(raw)
-    assert manifest["suite_revision"] == "v14-2026-11-29"
-    assert manifest["supersedes"] == SUITE_V13_MANIFEST
+    assert manifest["suite_revision"] == "v15-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V14_MANIFEST
     assert "84 openings" in manifest["logical_attempts"]
     assert manifest["status"] == "pending-review"
     assert manifest["run_ready"] is False

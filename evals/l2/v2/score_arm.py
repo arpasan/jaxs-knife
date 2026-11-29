@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v14"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v15"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",
@@ -294,10 +294,10 @@ def _skill_mismatch(
 ) -> str | None:
     """Check the pack workspace against the sealed skill tree.
 
-    ``trial`` is one pack folder. Its parent is the arm.     ``on`` requires
+    ``trial`` is one pack folder. Its parent is the arm. ``on`` requires
     ``.cursor/skills/jaxs-knife`` at ``skill_tree_sha256`` inside that
-    pack, and nothing else under ``.cursor``. ``off`` requires no
-    ``.cursor/skills`` directory. Both refuse ``AGENTS.md``,
+    pack. Finder and Cursor artifacts under ``.cursor`` are ignored.
+    ``off`` requires no real skill directory. Both refuse ``AGENTS.md``,
     ``CLAUDE.md``, ``.cursorrules``, ``.agents``, ``.claude``,
     ``.codex/skills``, and ``.cursor/rules`` on the arm and on the
     pack, and both refuse a ``.cursor`` directory on the arm. A
@@ -311,7 +311,7 @@ def _skill_mismatch(
     skill = trial / ".cursor" / "skills" / "jaxs-knife"
     skills_root = trial / ".cursor" / "skills"
     if condition == "off":
-        if skills_root.exists():
+        if _has_real_skill(skills_root):
             return "off arm contains a skill directory"
         return None
     if condition == "on":
@@ -368,18 +368,54 @@ def _scope_problem(trial: Path, condition: str | None) -> str | None:
     return None
 
 
+def _cursor_artifact(name: str) -> bool:
+    """True for Finder and Cursor files that are not a skill or a rule.
+
+    ``.DS_Store`` and ``._*`` are Finder metadata. ``plans`` and
+    ``debug*.log`` are written beside the skill while a chat runs.
+    """
+    if name == ".DS_Store" or name.startswith("._"):
+        return True
+    if name == "plans":
+        return True
+    if name.startswith("debug") and name.endswith(".log"):
+        return True
+    return False
+
+
+def _has_real_skill(skills: Path) -> bool:
+    """True when ``skills`` holds something other than a Cursor artifact."""
+    if not skills.exists():
+        return False
+    if not skills.is_dir():
+        return True
+    return any(not _cursor_artifact(path.name) for path in skills.iterdir())
+
+
 def _on_skill_layout(trial: Path) -> str | None:
-    """Allow only the sealed skill under the pack's ``.cursor``."""
+    """Allow only the sealed skill under the pack's ``.cursor``.
+
+    Finder and Cursor artifacts are skipped. An extra skill directory,
+    and any other non-artifact entry, is still refused.
+    """
     cursor = trial / ".cursor"
     if not cursor.is_dir():
         return None
-    extras = [path.name for path in cursor.iterdir() if path.name != "skills"]
+    extras = [
+        path.name
+        for path in cursor.iterdir()
+        if path.name != "skills" and not _cursor_artifact(path.name)
+    ]
     if extras:
         return "on arm contains .cursor entries other than skills"
     skills = cursor / "skills"
     if not skills.is_dir():
         return None
-    others = [path.name for path in skills.iterdir() if path.name != "jaxs-knife"]
+    others = [
+        path.name
+        for path in skills.iterdir()
+        if path.name != "jaxs-knife" and not _cursor_artifact(path.name)
+    ]
     if others:
         return "on arm contains a skill other than jaxs-knife"
     return None

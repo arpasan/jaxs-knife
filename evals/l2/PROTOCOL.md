@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v14 — supersedes the 24-job headline below
+## Suite v15 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -159,8 +159,10 @@ Six arm trees. Each pack folder is its own Cursor workspace:
 
 **84 openings.** `<workspace>` is the pack folder. `prompt.md` is in
 that folder. On an on arm the skill is
-`<workspace>/.cursor/skills/jaxs-knife`, and that directory is the only
-entry under `<workspace>/.cursor`. `skill_tree_sha256` ignores
+`<workspace>/.cursor/skills/jaxs-knife`. Finder and Cursor artifacts
+under `.cursor` (`.DS_Store`, `._*`, `plans`, `debug*.log`) are ignored
+on `on` and on `off`. An extra skill directory, `.cursor/rules`, and a
+playbook file are still refused. `skill_tree_sha256` ignores
 `.DS_Store` and `._*` files. The six arm trees are prepared outside
 this clone. The default root is `~/jaxs-arms-<date>`, and
 `prepare_cycle` prints that path. A root inside the clone, or a root
@@ -171,8 +173,8 @@ feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v14 --manifest-sha256 <published digest> --condition on`.
-`--condition off` requires that no pack contains `.cursor/skills`, and
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v15 --manifest-sha256 <published digest> --condition on`.
+`--condition off` requires that no pack contains a real skill directory, and
 that the arm has no `.cursor` directory. Both conditions refuse
 `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.agents`, `.claude`,
 `.codex/skills`, and `.cursor/rules` on the arm and on the pack.

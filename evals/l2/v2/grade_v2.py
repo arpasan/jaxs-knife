@@ -835,6 +835,10 @@ def grade_directory(
         flat = _flat(values)
         finite = flat[np.isfinite(flat)]
         if finite.size >= 2 and np.unique(np.round(finite, 8)).size >= 2:
+            # An integer column, such as a decoded regime, is not a chain
+            # diagnostic. R-hat on a constant path is undefined.
+            if np.all(np.abs(finite - np.round(finite)) <= 1e-8):
+                continue
             names.append(name)
     if not names:
         names = list(post)

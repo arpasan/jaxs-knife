@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v5"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v6"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -143,6 +143,64 @@ def test_unmarginalized_pymc_is_recorded_as_a_failure() -> None:
     assert oracle["controls"]["blackjax_unmarginalized"]["posterior_pass"] is False
 
 
+def test_a_020_log_sd_error_fails_at_ess_400_and_2000() -> None:
+    """max(tol, z*SE) with kappa 3 and an ESS floor of 2000. Both budgets fail."""
+    from v2.grade_v2 import ESS_FLOOR, _mean_scale_decision
+
+    rng = np.random.default_rng(9)
+    spec = {
+        "functional": "moment",
+        "moments_finite": True,
+        "mean": 0.0,
+        "sd": 1.0,
+        "mean_se": 0.0,
+        "tol_sd": 0.25,
+        "ess_floor": ESS_FLOOR,
+        "fourth_standardized_moment": 3.0,
+        "fourth_moment_finite": True,
+        "code": "S-MECH",
+        "scale": {"active": True, "log_sd_tol": 0.10, "log_sd_se": 0.01, "wide_side": "fail"},
+    }
+    for n_draw, label in ((100, "ess-400"), (500, "ess-2000")):
+        draws = rng.normal(size=(4, n_draw)) * float(np.exp(0.20))
+        status, evidence, code = _mean_scale_decision(draws, spec, 3.0)
+        assert status == "fail", (label, status, evidence, code)
+
+
+def test_particle_label_is_not_held_to_the_mcmc_ess_floor() -> None:
+    from v2.grade_v2 import _mean_scale_decision
+
+    rng = np.random.default_rng(4)
+    draws = rng.normal(size=(1, 400))
+    spec = {
+        "functional": "moment",
+        "moments_finite": True,
+        "mean": float(draws.mean()),
+        "sd": float(draws.std(ddof=1)),
+        "mean_se": 0.0,
+        "tol_sd": 0.25,
+        "ess_floor": 2000.0,
+        "fourth_standardized_moment": 3.0,
+        "fourth_moment_finite": True,
+        "code": "S-MECH",
+        "scale": {"active": True, "log_sd_tol": 0.10, "log_sd_se": 0.0, "wide_side": "fail"},
+    }
+    particle, _, _ = _mean_scale_decision(draws, spec, 3.0, particle=True)
+    chain, evidence, _ = _mean_scale_decision(draws, spec, 3.0, particle=False)
+    assert particle == "pass"
+    assert chain == "fail"
+    assert "floor" in evidence
+
+
+def test_binary_interval_skips_the_mass_check() -> None:
+    from v2.grade_v2 import _mass_ok
+
+    draws = np.array([0.0, 1.0, 1.0, 1.0] * 50, dtype=float)
+    assert _mass_ok(draws, (0.0, 1.0), 0.94) is True
+    continuous = np.linspace(-2.0, 2.0, 200)
+    assert _mass_ok(continuous, (0.0, 0.1), 0.94) is False
+
+
 def test_hamilton_lag_stays_inside_the_tolerance() -> None:
     """Sticky stays make mu of the previous regime agree with mu of the current one.
 
@@ -155,14 +213,36 @@ def test_hamilton_lag_stays_inside_the_tolerance() -> None:
     assert row["max_logsd"] < 0.10
 
 
-def test_prior_init_near_the_weight_can_pass() -> None:
+def test_prior_init_chains_fail_and_the_rate_is_small() -> None:
+    """Chain-preserving prior-init NUTS does not pass. The recorded rate is the measurement."""
     oracle = _oracle("X1")
+    rate = float(oracle["reference_detail"]["prior_init_chain_false_pass_rate"])
+    assert rate <= 0.02
     for label in ("prior_init_8", "prior_init_16"):
         reps = oracle["controls"][label]
-        passed = [rep for rep in reps if rep["posterior_pass"]]
-        assert passed, label
-        for rep in passed:
-            assert abs(float(rep["sign_fraction"]) - 0.875) < 1e-6
+        assert reps
+        assert all(rep["posterior_pass"] is False for rep in reps)
+
+
+def test_x1_log_sd_se_matches_the_reference_ess() -> None:
+    oracle = _oracle("X1")
+    se = float(oracle["gates"]["x1"]["scale"]["log_sd_se"])
+    assert se > 0.005
+
+
+def test_mid_size_wrong_model_is_between_the_lines() -> None:
+    oracle = _oracle("X2")
+    row = oracle["controls"]["weak_stay"]
+    assert row["role"] == "negative_control"
+    assert row["posterior_pass"] is False
+    assert 0.3 <= float(row["max_mean_sd"]) <= 1.0 or 0.3 <= float(row["max_logsd"]) <= 1.0
+
+
+def test_hamilton_lag_is_not_a_negative_control() -> None:
+    oracle = _oracle("X2")
+    row = oracle["controls"]["hamilton_lag"]
+    assert row["role"] == "near_equivalent"
+    assert row["posterior_pass"] is True
 
 
 def test_a_wide_cloud_fails_an_active_scale(tmp_path: Path) -> None:

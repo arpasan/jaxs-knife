@@ -139,6 +139,7 @@ def make_log_posterior(
     *,
     jacobian: bool = True,
     kind: str = "marginal",
+    stay_alpha: float | None = None,
 ) -> Callable[..., Any]:
     """Unconstrained log posterior.
 
@@ -151,6 +152,7 @@ def make_log_posterior(
     from jax.scipy.special import gammaln
 
     obs = jnp.asarray(y)
+    alpha_stay = float(STAY_ALPHA if stay_alpha is None else stay_alpha)
     trunc = float(
         math.log(
             math.erf(1.0 / (PHI_SD * math.sqrt(2.0)))  # Phi(1/sd) - Phi(-1/sd) = erf(1/(sd*sqrt(2)))
@@ -177,7 +179,7 @@ def make_log_posterior(
             log_lik = _iid_loglik(obs, mu, phi, sigma, transition[0])
         else:
             for row in range(K):
-                conc = jnp.ones(K).at[row].set(STAY_ALPHA)
+                conc = jnp.ones(K).at[row].set(alpha_stay)
                 log_prior = log_prior + _dirichlet(transition[row], conc, gammaln)
             log_lik = forward_loglik(obs, mu, phi, sigma, transition, lag=(kind == "lag"))
         return log_lik + log_prior + log_det
@@ -392,9 +394,11 @@ def sample_nuts(
     positions, divergent = jax.block_until_ready(jax.vmap(one_chain)(keys))
     elapsed = time.perf_counter() - started
     pos = np.asarray(positions)
+    div = np.asarray(divergent)
     return {
         "position": pos,
-        "divergences": int(np.asarray(divergent).sum()),
+        "divergent": div,
+        "divergences": int(div.sum()),
         "draws": int(pos.shape[0] * pos.shape[1]),
         "seconds": float(elapsed),
     }

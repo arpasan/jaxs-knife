@@ -15,7 +15,9 @@ REPO = Path(__file__).resolve().parents[2]
 SUITE_V2 = REPO / ".local" / "cycle2-sealed-suite-v2"
 SUITE_V3 = REPO / ".local" / "cycle2-sealed-suite-v3"
 SUITE_V4 = REPO / ".local" / "cycle2-sealed-suite-v4"
-SUITE = REPO / ".local" / "cycle2-sealed-suite-v5"
+SUITE_V5 = REPO / ".local" / "cycle2-sealed-suite-v5"
+SUITE = REPO / ".local" / "cycle2-sealed-suite-v6"
+SUITE_V5_MANIFEST = "df25e3b74395366207cfac84d4121bd1bc0c053c9a51d683503b29f56f8e2294"
 MAINTENANCE = REPO / ".local" / "cycle2-sealed-maintenance"
 HISTORICAL = REPO / ".local" / "cycle2-sealed-084ab6cc"
 SUITE_V2_MANIFEST = "794ff2bd13bc392b5e57b4ff79caf63c165d2a10ccfeaef359c722bc6038ffe4"
@@ -59,14 +61,25 @@ def test_suite_v4_stays_the_superseded_seal() -> None:
     assert binding["ok"] is False
 
 
-def test_suite_v5_binds_the_current_checkout() -> None:
-    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    assert digest not in {SUITE_V2_MANIFEST, SUITE_V3_MANIFEST, SUITE_V4_MANIFEST}
-    assert digest.encode() not in raw
+def test_suite_v5_stays_the_superseded_seal() -> None:
+    raw = (SUITE_V5 / "FREEZE_MANIFEST.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SUITE_V5_MANIFEST
+    assert SUITE_V5_MANIFEST.encode() not in raw
     manifest = json.loads(raw)
     assert manifest["suite_revision"] == "v5-2026-11-28"
     assert manifest["supersedes"] == SUITE_V4_MANIFEST
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V5)
+    assert binding["ok"] is False
+
+
+def test_suite_v6_binds_the_current_checkout() -> None:
+    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest not in {SUITE_V2_MANIFEST, SUITE_V3_MANIFEST, SUITE_V4_MANIFEST, SUITE_V5_MANIFEST}
+    assert digest.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v6-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V5_MANIFEST
     assert manifest["status"] == "pending-review"
     assert manifest["run_ready"] is False
     assert manifest["solvers_launched"] is False
@@ -84,6 +97,13 @@ def test_suite_v5_binds_the_current_checkout() -> None:
     assert "frozen-inputs/X1/data.json" not in manifest["sealed_files"]
     assert "frozen-inputs/X1/data.csv" not in manifest["sealed_files"]
     assert "evals/l2/v2/engine_harness.py" in manifest["public_hashes"]
+    assert manifest["overhaul_tip"] == "bound-by-skill_tree_sha256"
+    assert manifest["unverified_previous_overhaul_tip"] == "41f6f4bec36c9fff8dfc5a263af460ed37424591"
+    assert manifest["skill_tree_sha256"]
+    assert "jaxs-knife/references/priors.md" in manifest["public_hashes"]
+    from v2.score_arm import skill_tree_sha256
+
+    assert manifest["skill_tree_sha256"] == skill_tree_sha256(REPO / "jaxs-knife")
     binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE)
     assert binding["ok"] is True, binding["failures"]
     assert binding["failures"] == []

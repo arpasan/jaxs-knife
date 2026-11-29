@@ -184,6 +184,7 @@ def sample_nuts(
     div = np.asarray(divergent)
     return {
         "position": pos,
+        "divergent": div,
         "divergences": int(div.sum()),
         "draws": int(pos.shape[0] * pos.shape[1]),
         "seconds": float(elapsed),
@@ -337,4 +338,6 @@ def run_smc(
         "w_plus": float(np.sum(weights * (pos[:, 1] > 0.0))),
         "moments": moments,
         "n_particles": int(n_particles),
+        "position": pos,
+        "weights": weights,
     }

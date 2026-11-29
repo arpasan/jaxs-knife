@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v5 — supersedes the 24-job headline below
+## Suite v6 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -21,45 +21,59 @@ require `lax.scan`.
 The soft cap in `contract.py` is 45 minutes of wall clock per pack.
 The measured BlackJAX positive controls are a few seconds for X1 and
 about 20 seconds for X2, inside that cap with margin. Do not loosen
-0.25 or 0.10 to absorb a thin margin. State a minimum ESS instead.
+0.25 or 0.10. The allowance is `max(tolerance, z * SE)`, with the
+reference fourth moment on each gate (about 3 on the seven active X2
+scales). An ESS below 2000 does not widen that allowance, and a
+Markov chain under that floor fails. Tempered SMC is graded as a
+particle method: no split R-hat and no HMC divergence flag.
 
 X1 reference: five Student-t bridges on basin-restricted NUTS give
-upper-basin weight 0.87475, standard deviation 0.00271, span 0.00598.
-That span moves scored means by at most 0.018 reference SD. Tempered
-SMC, 2000 particles, 12 HMC steps, pilot-basin metric: 5/5 pass,
-worst mean error 0.045 SD, worst log-SD 0.040. At 4000 particles,
-5/5 pass, worst log-SD 0.056. Prior-only, Laplace, i.i.d. drift,
-4-chain NUTS, a 3/4 split, and a single basin all fail. Two of eight
-8-chain prior-init runs pass, and one of four 16-chain runs passes.
-Every pass has sign fraction 0.875. That is reported, not tuned away.
+upper-basin weight 0.87372, standard deviation 0.00240, span 0.00661.
+That span moves scored means by at most 0.020 reference SD.
+`log_sd_se` is `sqrt(kappa - 1) / (2 sqrt(ESS))` from the bridge
+mean SE. On `x1` it is 0.010. On the bimodal `x2` the mixture kappa
+is 1.01, so the sealed SE uses kappa 3 and is 0.00236. Prior-only,
+Laplace, i.i.d. drift, 4-chain NUTS, a 3/4 split, and a single basin
+all fail when the saved chains are graded. Chain-preserving prior-init
+NUTS fails 12/12 (8 chains times 8 seeds, 16 chains times 4 seeds).
+Shuffling those chains to hide the split makes 3/12 pass, all three
+at sign fraction 0.875. Three independent seeds of that shuffle are
+0.25 cubed, which is 0.0156. The chain axis is what the gate uses. Tempered SMC, 12 HMC steps,
+pilot-basin metric: 5/5 posterior pass at 2000 particles and 5/5 at
+4000. Worst mean error 0.081 SD, worst log-SD 0.045. These controls
+have no `solve.py`, so the engine axis is false.
 
 X2 reference: BlackJAX marginalized NUTS, 4 chains by 2500 draws,
-ESS at least 6248 per scored quantity, and PyMC marginalized NUTS,
-ESS at least 4956. The largest PyMC log-SD gap on a scored scale is
-0.032 on `mu_2`, just over the 0.03 cross-engine line. That scale
-stays scored. `log_sd_se` carries the gap. The Gibbs FFBS check has
-ESS from 161 to 2111, so its log-SD Monte Carlo error is not under
-0.01 on every quantity. Positive control, 4 chains by 2000 draws,
-5 seeds: worst mean error 0.043 SD, worst log-SD 0.035, about 20
-seconds, 0 divergences. Prior, Laplace, an i.i.d. mixture, a missing
-Jacobian, and unordered means fail. The Hamilton-lag model
-(`mu` of the previous regime) does not fail: max mean error 0.051 SD,
-max log-SD 0.036. The chain is sticky, so the previous regime and the
-current regime agree on most steps. Unmarginalized BlackJAX NUTS is
-not defined on the discrete regime. Unmarginalized PyMC does not
-start from the default initialization (log-density `-inf`). With an
-ordered start, 2 chains by 200 draws give R-hat 1.19 and tail ESS 19,
-and the geometry check fails.
+ESS at least 6248 per scored quantity, and PyMC marginalized NUTS.
+Both pass `grade_directory` on the saved chains. The PyMC log-SD gap
+on `mu_2` is 0.022. `log_sd_se` on that gate is 0.0082. That SE does
+not account for the gap, and the scale stays scored. Log-SD scoring
+stays off for `p_stay_0`, `p_stay_1`, and `p_stay_2` (PyMC gap 0.038
+on `p_stay_1`). The Gibbs FFBS check agrees within 0.084 reference
+SD and fails the ESS floor. Positive control, 4 chains by 2000 draws,
+5 seeds: 5/5 pass, worst mean error 0.043 SD, worst log-SD 0.035.
+Prior, Laplace, an i.i.d. mixture, a missing Jacobian, and unordered
+means fail. A sticky-diagonal Dirichlet of 2 is the mid-size wrong
+model: max mean error 0.340 SD, posterior fail. The Hamilton-lag
+model is a near-equivalent, not a negative control: posterior pass,
+max mean error 0.041 SD, max log-SD 0.033. Unmarginalized BlackJAX
+NUTS is not defined on the discrete regime. Unmarginalized PyMC
+default init is a bad energy. An ordered start, 4 chains by 200
+draws, is graded from those chains and does not pass.
 
-The engine check runs `solve.py` in a fresh process. It blocks
+The engine check runs `solve.py` in three fresh processes, one per
+seed. The seed argument changes. A fixed fold stays in the wrapper so
+recorded positions can be compared with the returned draws. It blocks
 cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks process
-launches and JAX host callbacks. It wraps the `SamplingAlgorithm`
-constructor and folds a salt into the PRNG key. A `lax.scan` of a
-chain is one Python entry. The pass rule is: the constructor ran, the
-step ran, the posterior has at least 8 draws, a same-salt repeat
-matches to 1e-8, and a different salt changes the draws. A static
-scan rejects source that reads the wrapper closure. A solver who
-reaches the salt without those tokens is a known residual.
+launches and JAX host callbacks. The worker's working directory and
+`sys.path` are the solver folder, so a sibling module imports. Each
+returned InferenceData is graded on the posterior axis.
+`posterior_pass` requires the saved file and all three re-runs. A
+timeout, a dead worker, or a missing grader package is infrastructure,
+not a science failure. The static scan still rejects closure tokens.
+It does not stop `inspect.getclosurevars` or a split token. A jitted
+scan records no concrete positions; the three graded posteriors are
+the check, and that limit stays disclosed.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -75,12 +89,17 @@ Each workspace holds fourteen pack attempts: **84 logical scored attempts,
 not 84 cloud-agent launches.** Within an arm, pack order is a disclosed
 dependence. No grading feedback and no sharing across arms or models.
 
-The grader is `v2/grade_v2.py`. Score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v5`.
-That is the suite seal. The same path is the driver's default. The
-driver loads the sealed manifest, `load_sealed_oracle(pack, root=sealed)`,
-and the manifest hashes. It does not call a model. The grader does not load the oracle
-by itself. Substantive pass means every critical S
+The grader is `v2/grade_v2.py`. From the repository root, with no
+`PYTHONPATH`, score an arm with
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v6 --manifest-sha256 <published digest>`.
+The command refuses a digest that is not the manifest file's sha256,
+and it refuses `run_ready: false` unless `--allow-not-run-ready` is
+passed. This suite is pending review. The driver loads only modules
+whose bytes match `public_hashes`. The on-arm skill is the inner
+`jaxs-knife/` directory copied to `<workspace>/.cursor/skills/jaxs-knife`.
+`skill_tree_sha256` binds that directory. The label
+`41f6f4bec36c9fff8dfc5a263af460ed37424591` is not this tree.
+Substantive pass means every critical S
 item and every critical W item passed. Generating-value coverage is T
 and never enters that bit. Old packs are `screened=true` on T.
 `pass_over_total` is passes out of `len(PACK_IDS)`. `science_component` is passes
@@ -115,11 +134,13 @@ cmdstanpy, PyMC, jax, jaxlib, blackjax, numpy, scipy, arviz,
 and h5netcdf. NumPyro is absent: 0.18 does not import against JAX
 0.12.1. The lock sha256 is
 `27db489924f1e4c3f38db62729edfeda8369a3c1a6aad88aef9f076c805430be`.
-Every arm gets that same image. The operator verifies
-those imports, and `cmdstanpy.cmdstan_path()`, before launch. A solver
-that pip-installs those libraries, or calls `install_cmdstan`, is not
-a valid arm. `environment.yml` is the looser conda view of the same
-stack, not a second image.
+Every arm gets a new virtualenv built from
+`solver/requirements.hashed.txt` with `--require-hashes --no-deps`.
+`environment.yml` pins the same versions. A `pip freeze` diff against
+the arm's receipt invalidates the arm. The operator verifies the
+pinned imports, that `import numpyro` fails, and
+`cmdstanpy.cmdstan_path()`, before launch. A solver that pip-installs
+those libraries, or calls `install_cmdstan`, is not a valid arm.
 
 ## Launch
 

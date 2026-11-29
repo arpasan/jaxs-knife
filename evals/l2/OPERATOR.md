@@ -10,8 +10,12 @@ the CO before any arm starts.
 
 1. Never open `github.com/arpasan/jaxs-knife` or this clone as a solver
    workspace. Six blank trees. Copy only `copy_to_agent` files. The on
-   arm skill is a copy of the inner `jaxs-knife/` directory at the frozen
-   tip, not a symlink and not the repository root. The solver image
+   arm skill is one placement only: a copy of the inner `jaxs-knife/`
+   directory at `<workspace>/.cursor/skills/jaxs-knife`. That is the
+   directory `prepare_workspace(..., condition="with")` writes. It is
+   not a symlink, not the repository root, and not a restore into the
+   host `~/.cursor/skills`. Host `~/.cursor/skills` stays empty of this
+   skill for every arm, on and off. The solver image
    already has Python, cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
    blackjax, numpy, scipy, arviz, and h5netcdf, from
    `solver/requirements.lock`. NumPyro is not in that lock. Verify
@@ -25,7 +29,7 @@ the CO before any arm starts.
    `AGENTS.md` and `.cursor/rules` apply only if they are inside the
    opened folder. Off trees must not contain them.
 4. Web egress: if the CO can set the org network allowlist for these
-   four runs, record the allowlist. If not, record web-on. The old six
+   six runs, record the allowlist. If not, record web-on. The old six
    pack truths are already in the public repository and may also be in
    training data. That residual is not removed by turning web off.
 5. One non-evaluation dummy probe, after the rules clear, is for the
@@ -63,19 +67,30 @@ the reported 94% interval.
 
 1. Clear Cursor Settings → User Rules. Quit the app fully and reopen.
 2. Host Bayesian skills stay hidden **outside** `~/.cursor/skills`
-   (sibling folder `~/.cursor/_hidden_for_eval`) until an on-solver
-   puts **only** this skill folder back. That folder must be a copy
-   of the skill, not a symlink into the jaxs-knife clone. The grader tree
-   is a separate folder, not a sibling of the four arms.
+   (sibling folder `~/.cursor/_hidden_for_eval`) for every arm. The on
+   arm does not restore anything there. Its only skill is the workspace
+   copy at `<workspace>/.cursor/skills/jaxs-knife`, the same folder
+   `workspace.py` copies, and the seal's `skill_tree_sha256` must match
+   that copy. The grader tree is a separate folder, not a sibling of
+   the six arms.
 3. Six solver windows, in order: off Grok 4.7 (High Fast), off Opus 5.5
    (Medium), off Gemini 4 Neon (High), on Grok 4.7 (High Fast), on Opus
    5.5 (Medium), on Gemini 4 Neon (High). Pick that model and that
    effort in the Cursor model menu. File → Open Folder on that sealed
    tree. New chat. Paste the prompt for that tree.
-4. Score each arm with `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v5`.
-   That is the suite seal, and it is the driver's default. The driver
-   reads that manifest, its oracles, and its file hashes.
-   Do not grade by asking a chat to judge the reports.
+4. Score each arm from the repository root, with no `PYTHONPATH` set:
+
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v6 --manifest-sha256 <published digest>`
+
+   The command refuses to grade when that digest is not the manifest
+   file's sha256. It also refuses a seal whose `run_ready` is false.
+   This suite is pending review, so a review grade adds
+   `--allow-not-run-ready`. A launch does not. No `PYTHONPATH` is
+   set; the driver loads only modules whose bytes match
+   `public_hashes`. Do not grade by asking a chat to judge the
+   reports. Each arm gets a new virtualenv built from
+   `solver/requirements.lock` with hash checking. Record `pip freeze`
+   before the arm and after it. A diff invalidates the arm.
 5. Paste User Rules back from the file you copied them out of.
 6. Reopen the jaxs-knife clone and restore the remaining host skills,
    check the grade, and write the public tables.
@@ -84,6 +99,7 @@ The skill folder that Cursor attaches is the inner skill directory, not
 the repository root. Do not clone the public repository as a solver
 workspace.
 
-Exact launch text is not published. It is kept in the gitignored run
-archive and in a second copy outside the working tree. Never copy it
-into a solver workspace.
+The launch text is the one sentence in item 7, the same for every arm.
+The only reply to a solver question is the sentence in that item.
+Do not keep a second copy, and do not put either sentence in a solver
+workspace.

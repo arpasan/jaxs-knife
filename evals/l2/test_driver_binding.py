@@ -22,7 +22,7 @@ from v2.score_arm import (
 )
 
 SEALED = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed"
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v5"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v6"
 CODE_ROOT = Path(__file__).resolve().parents[2]
 _NOT_ON_SCORE_PATH = (
     "evals/l2/v2/calibrate.py",
@@ -142,6 +142,9 @@ def test_stale_hash_modified_code_and_sealed_bytes_fail_closed(tmp_path: Path, m
         target.write_bytes((CODE_ROOT / rel).read_bytes())
     honest = _bind_required(code_copy)
     sealed = _tiny_seal(tmp_path / "code-seal", honest)
+    # The side tree is not the process's loaded isolation module. This
+    # case is about a changed public file, so the path check is set aside.
+    monkeypatch.setattr("v2.score_arm._loaded_isolation", lambda _root: None)
     target = code_copy / "evals/l2/v2/references_v3.py"
     target.write_bytes(b"\xff" + target.read_bytes())
     modified = score_arm(tmp_path / "arm-code", sealed=sealed, code_root=code_copy)
@@ -158,6 +161,16 @@ def test_stale_hash_modified_code_and_sealed_bytes_fail_closed(tmp_path: Path, m
     assert tampered["counts"]["unresolved"] == len(PACK_IDS)
     assert tampered["counts"]["science_fail"] == 0
     assert any(item["kind"] == "sealed_hash_mismatch" for item in tampered["binding"]["failures"])
+
+
+def test_a_foreign_isolation_module_is_unresolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import isolation
+
+    monkeypatch.setattr(isolation, "__file__", str(tmp_path / "isolation.py"))
+    summary = score_arm(tmp_path / "arm", sealed=SUITE, code_root=CODE_ROOT)
+    assert summary["counts"]["unresolved"] == len(PACK_IDS)
+    assert summary["counts"]["pass"] == 0
+    assert summary["counts"]["science_fail"] == 0
 
 
 def test_corrupt_manifest_and_missing_manifest_are_unresolved(tmp_path: Path) -> None:

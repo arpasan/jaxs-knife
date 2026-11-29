@@ -1,7 +1,6 @@
-# Solver image. Every arm uses this image. Solvers do not pip-install
-# and do not call install_cmdstan. This file was not docker-built in the
-# environment that sealed suite v4: docker was not installed. The lock
-# file and solver/verify.log are the recorded image identity.
+# Solver image. Every arm uses a fresh container from this image.
+# Solvers do not pip-install and do not call install_cmdstan.
+# Install is hash-pinned. NumPyro is not in the lock.
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -12,9 +11,9 @@ RUN apt-get update \
 
 RUN python3 -m venv /opt/solver
 ENV PATH=/opt/solver/bin:$PATH
-COPY solver/requirements.lock /tmp/requirements.lock
-RUN pip install --upgrade pip && pip install -r /tmp/requirements.lock
+COPY solver/requirements.hashed.txt /tmp/requirements.hashed.txt
+RUN pip install --require-hashes --no-deps -r /tmp/requirements.hashed.txt
 RUN python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 ENV CMDSTAN=/root/.cmdstan/cmdstan-2.39.0
 WORKDIR /work
-CMD ["python", "-c", "import cmdstanpy,pymc,jax,blackjax,arviz,numpy,scipy; print(cmdstanpy.cmdstan_version())"]
+CMD ["python", "-c", "import cmdstanpy,pymc,jax,blackjax,arviz,numpy,scipy; print('numpy', numpy.__version__); print(cmdstanpy.cmdstan_version())"]

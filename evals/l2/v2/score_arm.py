@@ -28,7 +28,15 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v5"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v6"
+GRADER_PINS = {
+    "numpy": "2.2.4",
+    "scipy": "1.18.1",
+    "jax": "0.12.1",
+    "jaxlib": "0.12.1",
+    "blackjax": "1.6.2",
+    "arviz": "1.3.0",
+}
 _CODE_ROOT = L2.parents[1]
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
 _SCORER_REL = "evals/l2/v2/score_arm.py"
@@ -94,12 +102,48 @@ def inspect_binding(
     }
 
 
+def skill_tree_sha256(skill_dir: Path) -> str:
+    """Hash the on-arm skill directory, path by path, ignoring bytecode."""
+    digest = hashlib.sha256()
+    files = sorted(
+        path
+        for path in Path(skill_dir).rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and not path.name.endswith(".pyc")
+    )
+    for path in files:
+        rel = path.relative_to(skill_dir).as_posix()
+        digest.update(rel.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def grader_environment() -> tuple[bool, str, dict[str, str]]:
+    """Compare the process that grades against the pinned stack."""
+    found: dict[str, str] = {}
+    mismatches: list[str] = []
+    for name, expected in GRADER_PINS.items():
+        try:
+            module = __import__(name)
+        except ImportError as exc:
+            mismatches.append(f"{name} missing ({exc})")
+            continue
+        version = str(getattr(module, "__version__", ""))
+        found[name] = version
+        if version != expected:
+            mismatches.append(f"{name} {version} != {expected}")
+    return (not mismatches), "; ".join(mismatches), found
+
+
 def score_arm(
     arm: Path,
     sealed: Path | None = None,
     *,
     code_root: Path | None = None,
     logger: logging.Logger | None = None,
+    expected_manifest_sha256: str | None = None,
+    allow_not_run_ready: bool = True,
 ) -> dict[str, Any]:
     """Grade one pack folder per ``PACK_IDS`` entry under ``arm``.
 
@@ -122,8 +166,18 @@ def score_arm(
         failure is unresolved for every pack and does not call the
         scientific grader.
     """
+    loaded = _loaded_isolation(code_root)
+    if loaded is not None:
+        grades = {pack_id: _closed(pack_id, loaded) for pack_id in PACK_IDS}
+        return _summary(grades, (sealed or DEFAULT_SEALED) / "FREEZE_MANIFEST.json", _invalid_binding(code_root, loaded))
+    pins_ok, pin_evidence, pin_versions = grader_environment()
     root = (sealed or DEFAULT_SEALED).resolve()
     manifest_path = root / "FREEZE_MANIFEST.json"
+    if not pins_ok:
+        grades = {pack_id: _closed(pack_id, "grader environment: " + pin_evidence) for pack_id in PACK_IDS}
+        summary = _summary(grades, manifest_path, _invalid_binding(code_root, pin_evidence))
+        summary["grader_versions"] = pin_versions
+        return summary
     if not manifest_path.is_file():
         grades = {pack_id: _closed(pack_id, "sealed manifest is absent") for pack_id in PACK_IDS}
         return _summary(grades, manifest_path, _absent_binding(code_root))
@@ -144,6 +198,21 @@ def score_arm(
         grades = {pack_id: _closed(pack_id, "sealed_files entry is not a sha256") for pack_id in PACK_IDS}
         binding = inspect_binding(payload, code_root=code_root, sealed_root=root, logger=logger)
         return _summary(grades, manifest_path, binding)
+    actual_digest = file_sha256(manifest_path)
+    if expected_manifest_sha256 is not None and actual_digest != expected_manifest_sha256.strip().lower():
+        grades = {pack_id: _closed(pack_id, "manifest sha256 does not match the published digest") for pack_id in PACK_IDS}
+        binding = inspect_binding(payload, code_root=code_root, sealed_root=root, logger=logger)
+        summary = _summary(grades, manifest_path, binding)
+        summary["manifest_sha256"] = actual_digest
+        summary["grader_versions"] = pin_versions
+        return summary
+    if payload.get("run_ready") is not True and not allow_not_run_ready:
+        grades = {pack_id: _closed(pack_id, "manifest run_ready is false") for pack_id in PACK_IDS}
+        binding = inspect_binding(payload, code_root=code_root, sealed_root=root, logger=logger)
+        summary = _summary(grades, manifest_path, binding)
+        summary["manifest_sha256"] = actual_digest
+        summary["grader_versions"] = pin_versions
+        return summary
     binding = inspect_binding(payload, code_root=code_root, sealed_root=root, logger=logger)
     if not binding["ok"]:
         evidence = "binding failed: " + ", ".join(sorted({str(item["kind"]) for item in binding["failures"]}))
@@ -163,14 +232,69 @@ def score_arm(
         if not trial.is_dir():
             grades[pack_id] = _closed(pack_id, "pack folder is absent")
             continue
-        grades[pack_id] = grade_directory(trial, pack=pack_id, oracle=oracle, sealed_hashes=hashes)
-    return _summary(grades, manifest_path, binding)
+        skill_problem = _skill_mismatch(trial, payload)
+        if skill_problem:
+            grades[pack_id] = _closed(pack_id, skill_problem)
+            continue
+        grades[pack_id] = grade_directory(
+            trial,
+            pack=pack_id,
+            oracle=oracle,
+            sealed_hashes=hashes,
+            sealed_root=root,
+        )
+    summary = _summary(grades, manifest_path, binding)
+    summary["manifest_sha256"] = actual_digest
+    summary["code_commit"] = _code_commit(code_root)
+    summary["grader_versions"] = pin_versions
+    summary["run_ready"] = payload.get("run_ready")
+    return summary
+
+
+def _loaded_isolation(code_root: Path | None) -> str | None:
+    """Refuse to grade if ``isolation`` is not the file this repo binds."""
+    import isolation
+
+    expected = ((code_root or _CODE_ROOT).resolve() / "evals" / "l2" / "isolation.py").resolve()
+    loaded = Path(getattr(isolation, "__file__", "")).resolve()
+    if loaded != expected:
+        return f"isolation loaded from {loaded}, expected {expected}"
+    return None
+
+
+def _skill_mismatch(trial: Path, manifest: Mapping[str, Any]) -> str | None:
+    expected = manifest.get("skill_tree_sha256")
+    if not isinstance(expected, str) or not expected:
+        return None
+    skill = trial / ".cursor" / "skills" / "jaxs-knife"
+    if not skill.is_dir():
+        return None
+    actual = skill_tree_sha256(skill)
+    if actual != expected:
+        return "on-arm skill tree does not match the sealed skill hash"
+    return None
+
+
+def _code_commit(code_root: Path | None) -> str:
+    import subprocess
+
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str((code_root or _CODE_ROOT).resolve()),
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
 
 
 def _summary(grades: dict[str, Any], manifest_path: Path, binding: Mapping[str, Any]) -> dict[str, Any]:
     summary = summarize_arm(grades)
     summary["grader"] = "score_arm"
     summary["manifest"] = str(manifest_path)
+    if manifest_path.is_file():
+        summary["manifest_sha256"] = file_sha256(manifest_path)
+    summary["code_commit"] = _code_commit(None)
     summary["packs"] = {pack_id: {"status": grades[pack_id]["status"]} for pack_id in PACK_IDS}
     summary["binding"] = dict(binding)
     summary["binding_role"] = binding.get("binding_role", "unlabeled")
@@ -416,5 +540,16 @@ if __name__ == "__main__":
     parser.add_argument("arm", type=Path)
     parser.add_argument("--sealed", type=Path, default=None)
     parser.add_argument("--code-root", type=Path, default=None)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--allow-not-run-ready", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(score_arm(args.arm, args.sealed, code_root=args.code_root), indent=2))
+    print(json.dumps(
+        score_arm(
+            args.arm,
+            args.sealed,
+            code_root=args.code_root,
+            expected_manifest_sha256=args.manifest_sha256,
+            allow_not_run_ready=bool(args.allow_not_run_ready),
+        ),
+        indent=2,
+    ))

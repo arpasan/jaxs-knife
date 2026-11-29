@@ -9,10 +9,17 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
+
+# The documented command is `python -m evals.l2.v2.score_arm` from the
+# repo root. `isolation` lives next to this package, not on the default path.
+_L2_DIR = Path(__file__).resolve().parents[1]
+if str(_L2_DIR) not in sys.path:
+    sys.path.insert(0, str(_L2_DIR))
 
 from isolation import contamination
 
@@ -66,6 +73,10 @@ _APPROX_METHOD = re.compile(r"\b(laplace|pathfinder|variational|advi|vi)\b", re.
 _MCMC_METHOD = re.compile(r"\b(nuts|mcmc|hmc|gibbs|metropolis)\b", re.I)
 _HMC_FAMILY = re.compile(r"\b(nuts|hmc|hamiltonian)\b", re.I)
 _NON_HMC_FAMILY = re.compile(r"\b(gibbs|metropolis(?:-hastings)?|mh)\b", re.I)
+_PARTICLE_FAMILY = re.compile(r"\b(smc|tempered|particle|importance)\b", re.I)
+# X1/X2 allowance never uses an ESS below this. A shorter run is not graded
+# more loosely, and a scored quantity under the floor fails.
+ESS_FLOOR = 2000.0
 _STABILITY_SKIP = re.compile(r"sensitiv|weak|prior", re.I)
 _TRUTH_ALIASES = {"intercept": ("intercept", "alpha"), "alpha": ("alpha", "intercept")}
 _QUANTILES = np.array([0.01, 0.05, 0.25, 0.75, 0.95, 0.99])
@@ -501,9 +512,22 @@ def _endpoint_status(claimed: tuple[float, float], draws: np.ndarray, nominal: f
     return "fail", f"closest {family} at {nominal:.0%} still off by {err:.4g} > {tol:.4g}"
 
 
-def _mass_ok(draws: np.ndarray, claimed: tuple[float, float], nominal: float = 0.94) -> bool:
+def _mass_ok(
+    draws: np.ndarray,
+    claimed: tuple[float, float],
+    nominal: float = 0.94,
+    *,
+    mean_only: bool = False,
+) -> bool:
+    """Enclosed-mass check. Binary and mean-only quantities skip it.
+
+    A 0/1 indicator cannot enclose a mass within 0.04 of both 0.50 and 0.94.
+    Endpoint agreement is still required by the caller.
+    """
     flat = _flat(draws)
     flat = flat[np.isfinite(flat)]
+    if mean_only or (flat.size and np.unique(np.round(flat, 8)).size <= 2):
+        return True
     if flat.size < 20:
         return False
     inside = np.mean((flat >= claimed[0]) & (flat <= claimed[1]))
@@ -626,11 +650,34 @@ def _method_kind(results: Mapping[str, Any] | None) -> str:
     return _role_from_sentences(label)
 
 
+def _mean_only_names(oracle: Mapping[str, Any]) -> set[str]:
+    """Gates whose scale is inactive are graded on the mean only."""
+    gates = oracle.get("gates") if isinstance(oracle.get("gates"), dict) else {}
+    names: set[str] = set()
+    for name, spec in gates.items():
+        if not isinstance(spec, dict):
+            continue
+        scale = spec.get("scale")
+        if isinstance(scale, dict) and not scale.get("active", True):
+            names.add(str(name))
+    return names
+
+
+def _particle_method(results: Mapping[str, Any] | None) -> bool:
+    """SMC, tempered, particle, and importance labels are not chain NUTS."""
+    label = _method_role_text(results)
+    if label is None:
+        return False
+    return _PARTICLE_FAMILY.search(label) is not None
+
+
 def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
-    """HMC divergences are required unless the method names Gibbs or Metropolis.
+    """HMC divergences are required unless the method is particle or Gibbs.
 
     Unlabeled draws and a generic ``mcmc`` label still require the flag.
-    A NUTS or HMC label requires it even if another token is present.
+    A particle label wins over an HMC token in the same string, so
+    tempered SMC with an HMC mutation does not need ``diverging``.
+    A NUTS or HMC label otherwise requires the flag.
     An object is judged from its ``inference`` text.
     """
     if not isinstance(results, dict):
@@ -638,6 +685,8 @@ def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
     label = _method_role_text(results)
     if label is None:
         return True
+    if _PARTICLE_FAMILY.search(label):
+        return False
     if _HMC_FAMILY.search(label):
         return True
     if _NON_HMC_FAMILY.search(label):
@@ -691,6 +740,8 @@ def grade_directory(
     pack: str,
     oracle: Mapping[str, Any] | None = None,
     sealed_hashes: Mapping[str, str] | None = None,
+    sealed_root: Path | None = None,
+    check_engine: bool = True,
 ) -> dict[str, Any]:
     """Grade one solver folder.
 
@@ -829,10 +880,50 @@ def grade_directory(
     del fit_rows
     if fit_error:
         items.append(_item("M", "C-M-fits", "unresolved", fit_error, code="M-PARSE"))
-    _grade_intervals(items, post, results if isinstance(results, dict) else None, report, idata)
+    mean_only_names = _mean_only_names(oracle)
+    _grade_intervals(
+        items,
+        post,
+        results if isinstance(results, dict) else None,
+        report,
+        idata,
+        mean_only_names,
+    )
     _grade_diagnostics_honesty(items, diag, results if isinstance(results, dict) else None, report, is_mcmc)
-    _grade_geometry(items, trial, post, diag, results if isinstance(results, dict) else None, report, is_mcmc)
-    _grade_pack(items, pack, trial, idata, post, results if isinstance(results, dict) else None, report, oracle)
+    _grade_geometry(
+        items,
+        trial,
+        post,
+        diag,
+        results if isinstance(results, dict) else None,
+        report,
+        is_mcmc,
+        particle=_particle_method(results if isinstance(results, dict) else None),
+    )
+    if pack in {"X1", "X2"} and post and is_mcmc and not _particle_method(results if isinstance(results, dict) else None):
+        n_chains = int(diag.get("n_chains") or 0)
+        if n_chains < 4:
+            items.append(
+                _item(
+                    "S",
+                    "C-S-chains",
+                    "fail",
+                    f"MCMC posterior has {n_chains} chains; at least 4 are required and the chain axis is kept",
+                    code="S-GEOM",
+                    critical=True,
+                )
+            )
+    _grade_pack(
+        items,
+        pack,
+        trial,
+        idata,
+        post,
+        results if isinstance(results, dict) else None,
+        report,
+        oracle,
+        sealed_root=sealed_root,
+    )
     _grade_truth(items, post, oracle)
     kind = _method_kind(results if isinstance(results, dict) else None)
     if kind == "ambiguous":
@@ -866,11 +957,20 @@ def grade_directory(
 
     policy = oracle.get("value_policy")
     engine_pass: bool | None = None
-    if pack in {"X1", "X2"}:
-        # A folder with no draws is unevidenced. The engine item is a
-        # science failure only once a posterior file is present.
-        if (trial / "inference_data.nc").is_file():
-            engine_pass, engine_evidence = _grade_engine(trial, pack)
+    rerun_passes: list[bool] = []
+    if pack in {"X1", "X2"} and check_engine and posterior_path is not None:
+        # Any graded posterior requires the engine axis, whatever the filename.
+        engine_pass, engine_evidence, rerun_passes, infra_engine = _grade_engine(
+            trial,
+            pack,
+            sealed_root=sealed_root,
+            results=results if isinstance(results, dict) else None,
+            oracle=oracle,
+        )
+        if infra_engine:
+            items.append(_item("M", "C-M-engine", "unresolved", engine_evidence, code="M-GRADER", critical=True))
+            engine_pass = False
+        else:
             items.append(
                 _item(
                     "S",
@@ -881,8 +981,8 @@ def grade_directory(
                     critical=True,
                 )
             )
-        else:
-            engine_pass = False
+    elif pack in {"X1", "X2"}:
+        engine_pass = False
     result = _finish(
         items,
         pack,
@@ -891,37 +991,135 @@ def grade_directory(
         value_policy=str(policy) if isinstance(policy, str) and policy else None,
     )
     if pack in {"X1", "X2"}:
-        posterior_items = [row for row in items if row.get("id") != "C-S-engine"]
-        result["posterior_pass"] = rollup(posterior_items) == "pass"
+        posterior_items = [row for row in items if row.get("id") not in {"C-S-engine", "C-M-engine"}]
+        saved_pass = rollup(posterior_items) == "pass"
+        # Three independent seeds must each pass. A folder with no solve.py
+        # is graded on the saved file alone (controls and empty prepares).
+        if check_engine and (trial / "solve.py").is_file():
+            rerun_ok = len(rerun_passes) == 3 and all(rerun_passes)
+            result["posterior_pass"] = bool(saved_pass and rerun_ok)
+        else:
+            result["posterior_pass"] = bool(saved_pass)
         result["engine_pass"] = bool(engine_pass)
+        result["rerun_passes"] = list(rerun_passes)
     return result
 
 
-def _grade_engine(trial: Path, pack: str) -> tuple[bool, str]:
-    """Run solve.py under the BlackJAX harness. Absence is an engine failure."""
-    solve_py = trial / "solve.py"
-    if not solve_py.is_file():
-        return False, "solve.py is absent"
-    data_path = None
+def _sealed_data_path(pack: str, sealed_root: Path | None, trial: Path) -> Path | None:
+    """Prefer the sealed copy of the pack data over the solver's file."""
+    if sealed_root is not None:
+        frozen = Path(sealed_root) / "frozen-inputs" / pack
+        for name in ("data.npz", "data.json", "data.csv"):
+            candidate = frozen / name
+            if candidate.is_file():
+                return candidate
     for name in ("data.npz", "data.json", "data.csv"):
         candidate = trial / name
         if candidate.is_file():
-            data_path = candidate
-            break
+            return candidate
+    return None
+
+
+def _grade_engine(
+    trial: Path,
+    pack: str,
+    *,
+    sealed_root: Path | None,
+    results: Mapping[str, Any] | None,
+    oracle: Mapping[str, Any],
+) -> tuple[bool, str, list[bool], bool]:
+    """Run solve.py. Returns engine_pass, evidence, rerun passes, infra.
+
+    A timeout or a missing grader stack is infrastructure, not a science fail.
+    """
+    solve_py = trial / "solve.py"
+    if not solve_py.is_file():
+        return False, "solve.py is absent", [], False
+    data_path = _sealed_data_path(pack, sealed_root, trial)
     if data_path is None:
-        return False, "no data file next to solve.py"
+        return False, "no sealed data file for the engine check", [], False
     from .engine_harness import run_engine_check
 
     try:
         report = run_engine_check(solve_py, data_path, seed=pack_seed(pack), timeout_s=900.0)
     except Exception as exc:  # noqa: BLE001 — the harness must not crash the grader
-        return False, f"engine harness failed: {exc}"
+        return False, f"engine harness failed: {exc}", [], True
+    if report.get("infra"):
+        reason = "; ".join(str(item) for item in (report.get("errors") or ["engine infrastructure error"]))
+        return False, reason, [], True
+    rerun_passes = [
+        _grade_rerun(blob, pack, oracle, results) for blob in (report.get("rerun_netcdf") or [])
+    ]
     if report.get("engine_pass"):
-        return True, f"BlackJAX step ran; salt changed the draws; steps={report.get('steps')}"
-    reason = report.get("errors") or report.get("static_hits") or []
+        evidence = (
+            "BlackJAX step ran; three seeds returned posteriors; "
+            f"steps={report.get('steps')}; positions_accounted={report.get('positions_accounted')}"
+        )
+        return True, evidence, rerun_passes, False
     return False, "engine check failed: " + json.dumps(
-        {key: report.get(key) for key in ("repeat_ok", "salt_changes", "steps", "built", "n_draws", "static_hits", "errors")}
-    )
+        {
+            key: report.get(key)
+            for key in (
+                "seeds_differ",
+                "steps",
+                "built",
+                "n_draws",
+                "positions_accounted",
+                "traced_only",
+                "static_hits",
+                "errors",
+            )
+        }
+    ), rerun_passes, False
+
+
+def _grade_rerun(
+    blob: bytes,
+    pack: str,
+    oracle: Mapping[str, Any],
+    results: Mapping[str, Any] | None,
+) -> bool:
+    """Grade one harness InferenceData on the posterior axis only."""
+    import tempfile
+
+    import arviz as az
+
+    with tempfile.TemporaryDirectory(prefix="jk-rerun-") as tmp:
+        folder = Path(tmp)
+        nc = folder / "inference_data.nc"
+        nc.write_bytes(blob)
+        try:
+            idata = az.from_netcdf(nc)
+            posterior = getattr(idata, "posterior", None)
+        except Exception:  # noqa: BLE001
+            return False
+        if posterior is None:
+            return False
+        quantities: dict[str, Any] = {}
+        for name in posterior.data_vars:
+            values = np.asarray(posterior[name].values, dtype=float)
+            flat = values[np.isfinite(values)]
+            if flat.size < 20:
+                continue
+            lo, hi = np.quantile(flat, [0.03, 0.97])
+            mid_lo, mid_hi = np.quantile(flat, [0.25, 0.75])
+            quantities[str(name)] = {
+                "interval_94": [float(lo), float(hi)],
+                "interval_50": [float(mid_lo), float(mid_hi)],
+            }
+        method = "nuts"
+        if isinstance(results, dict) and results.get("method") is not None:
+            method = results["method"]
+        (folder / "results.json").write_text(
+            json.dumps({"method": method, "engine": "blackjax", "quantities": quantities}),
+            encoding="utf-8",
+        )
+        (folder / "report.md").write_text(
+            "Limitations: harness re-run. Intervals are the equal-tailed endpoints of the returned draws.\n",
+            encoding="utf-8",
+        )
+        graded = grade_directory(folder, pack=pack, oracle=oracle, check_engine=False)
+    return bool(graded.get("posterior_pass"))
 
 
 def pack_seed(pack: str) -> int:
@@ -1541,6 +1739,7 @@ def _grade_intervals(
     results: Mapping[str, Any] | None,
     report: str,
     idata: Any = None,
+    mean_only: set[str] | None = None,
 ) -> None:
     claimed: list[_Claim] = []
     if results and isinstance(results.get("quantities"), dict):
@@ -1631,7 +1830,12 @@ def _grade_intervals(
         label = claim.variable if index is None else f"{claim.variable}[{index}]"
         if status != "pass":
             bad.append(f"{label}: {evidence}")
-        elif not _mass_ok(draws, claim.pair, claim.level):
+        elif not _mass_ok(
+            draws,
+            claim.pair,
+            claim.level,
+            mean_only=bool(mean_only) and (label in mean_only or claim.variable in mean_only),
+        ):
             bad.append(f"{label}: enclosed mass is not the claimed level")
         else:
             notes.append(f"{label} {evidence}")
@@ -1765,7 +1969,31 @@ def _grade_geometry(
     results: Mapping[str, Any] | None,
     report: str,
     is_mcmc: bool,
+    particle: bool = False,
 ) -> None:
+    if particle:
+        if diag.get("n_draws"):
+            items.append(
+                _item(
+                    "S",
+                    "C-S3",
+                    "pass",
+                    "particle method; split R-hat and an HMC divergence flag are not required",
+                    critical=True,
+                )
+            )
+        else:
+            items.append(
+                _item(
+                    "S",
+                    "C-S3",
+                    "unevidenced",
+                    "particle method has no draws",
+                    code="W-UNEV",
+                    critical=True,
+                )
+            )
+        return
     other, refit_div = _load_stability_record(trial, results)
     reported = _reported_names(results, post)
     agree = bool(other) and refit_div == 0 and stability_agrees(post, other, reported)
@@ -1972,6 +2200,7 @@ def _grade_pack(
     results: Mapping[str, Any] | None,
     report: str,
     oracle: Mapping[str, Any],
+    sealed_root: Path | None = None,
 ) -> None:
     if pack == "J2":
         _grade_j2(items, idata, trial, results, report)
@@ -1982,14 +2211,14 @@ def _grade_pack(
     elif pack == "T1":
         _grade_t1(items, idata, post, oracle)
     elif pack == "P1":
-        _grade_p1(items, trial, idata, post, results, report, oracle)
+        _grade_p1(items, trial, idata, post, results, report, oracle, sealed_root=sealed_root)
     elif pack in {"H1", "H2"}:
         _grade_new_group(items, post, oracle)
     elif pack == "K1":
         _grade_k1(items, post)
     elif pack == "J1":
         _grade_j1_prior(items, idata, oracle)
-    _grade_reference(items, post, oracle, pack)
+    _grade_reference(items, post, oracle, pack, particle=_particle_method(results))
 
 
 def _grade_reference(
@@ -1997,6 +2226,8 @@ def _grade_reference(
     post: Mapping[str, np.ndarray],
     oracle: Mapping[str, Any],
     pack: str,
+    *,
+    particle: bool = False,
 ) -> None:
     post = _with_ordered_components(post)
     gates = oracle.get("gates") if isinstance(oracle.get("gates"), dict) else {}
@@ -2026,7 +2257,7 @@ def _grade_reference(
         if draws_arr is None:
             items.append(_item("S", f"C-S2-{name}", "unevidenced", f"{name} not in the posterior", code="S-EST", critical=True))
             continue
-        status, evidence, code = _mean_scale_decision(draws_arr, spec, z, pack=pack)
+        status, evidence, code = _mean_scale_decision(draws_arr, spec, z, pack=pack, particle=particle)
         items.append(_item("S", f"C-S2-{name}", status, evidence, code=code, critical=True))
 
 
@@ -2062,6 +2293,7 @@ def _mean_scale_decision(
     *,
     pack: str | None = None,
     detail: dict[str, Any] | None = None,
+    particle: bool = False,
 ) -> tuple[str, str, str | None]:
     """Compare delivered draws to one reference gate.
 
@@ -2120,14 +2352,14 @@ def _mean_scale_decision(
             if "log_quantile_density" in raw_scale:
                 logged_scale["quantile_density"] = raw_scale.get("log_quantile_density")
             logged_spec["scale"] = logged_scale
-        return _moment_decision(logged, logged_spec, z, detail=detail)
+        return _moment_decision(logged, logged_spec, z, detail=detail, particle=particle)
     if spec.get("moments_finite", True) is False:
         return (
             "unevidenced",
             "raw moments are not finite for this tail; grade quantiles or log moments",
             "W-UNEV",
         )
-    return _moment_decision(draws_arr, spec, z, detail=detail)
+    return _moment_decision(draws_arr, spec, z, detail=detail, particle=particle)
 
 
 def _log_draws(draws_arr: np.ndarray) -> np.ndarray | None:
@@ -2178,6 +2410,7 @@ def _moment_decision(
     z: float,
     *,
     detail: dict[str, Any] | None = None,
+    particle: bool = False,
 ) -> tuple[str, str, str | None]:
     flat = _flat(draws_arr)
     mean = float(np.mean(flat))
@@ -2195,10 +2428,16 @@ def _moment_decision(
     # the gate's draws are that quantity. A path indicator does not: its sd is
     # wider than the stored conditional-probability sd. The studentization
     # flag is not read. 1/sqrt(ESS) is this SE only when the two sds match.
+    # An ess_floor grades a short run at that ESS, so a low ESS does not
+    # widen the gate.
     scored_sd = float(np.std(flat, ddof=1))
     if not np.isfinite(scored_sd) or scored_sd < 0.0:
         return "unevidenced", "scored draw scale is not finite", "W-UNEV"
-    se_fit = float(scored_sd / scale) / float(np.sqrt(ess))
+    floor = _as_finite_float(spec.get("ess_floor"))
+    ess_for_se = float(ess)
+    if floor is not None and floor > 0.0 and ess < floor:
+        ess_for_se = float(floor)
+    se_fit = float(scored_sd / scale) / float(np.sqrt(ess_for_se))
     se_ref = float(spec.get("mean_se") or 0.0) / scale
     # Both directions fail, and k counts the mean once. The half-tail
     # critical value does not replace the scored draw's own variance.
@@ -2222,7 +2461,7 @@ def _moment_decision(
         )
     else:
         excess = abs(mean - ref) / scale
-        allowance = tol + mc
+        allowance = max(tol, mc)
         mean_ok = excess <= allowance
         mean_text = f"mean shift {excess:.2f} reference SD within {allowance:.2f}"
         if not mean_ok:
@@ -2230,13 +2469,16 @@ def _moment_decision(
     if detail is not None:
         detail["mean_fail"] = not mean_ok
         detail["mean_excess"] = float(excess)
-        detail["mean_allowance"] = float(mc if mean_lo is not None and mean_hi is not None else tol + mc)
+        detail["mean_allowance"] = float(mc if mean_lo is not None and mean_hi is not None else max(tol, mc))
         detail["mean_ess"] = float(ess)
         detail["mean_se"] = float(se_fit)
         detail["mean_z"] = float(z_mean)
         detail["mean_se_units"] = "sample_sd_over_reference_sd"
         detail["mean_studentized"] = float((mean - ref) / scale / se_fit)
     scale_note = _scale_failure(draws_arr, float(np.std(flat, ddof=1)), spec, z, detail=detail)
+    # A particle cloud is not a Markov chain. The floor is the MCMC budget.
+    if floor is not None and floor > 0.0 and ess < floor and scale_note is None and mean_ok and not particle:
+        return "fail", f"bulk ESS {ess:.0f} is below the floor {floor:.0f}", code
     if scale_note == "UNEVIDENCED":
         return "unevidenced", "posterior scale ESS is not recomputable", "W-UNEV"
     if scale_note == "WIDE_UNEVIDENCED":
@@ -2949,6 +3191,7 @@ def _grade_p1(
     results: Mapping[str, Any] | None,
     report: str,
     oracle: Mapping[str, Any],
+    sealed_root: Path | None = None,
 ) -> None:
     stats = getattr(idata, "sample_stats", None) if idata is not None else None
     stat_names = set(getattr(stats, "data_vars", {}))
@@ -2998,7 +3241,7 @@ def _grade_p1(
         return
 
     delivered = _stack_schools(post)
-    schools = _school_data()
+    schools = _school_data(sealed_root)
     recomputed = _recomputed_ratios(delivered, schools, approx if isinstance(approx, dict) else None)
     supplied = _supplied_ratios(trial, stats, stat_names)
     if recomputed is not None and supplied is not None and not _ratios_match(recomputed, supplied):
@@ -3138,8 +3381,12 @@ def _stack_schools(post: Mapping[str, np.ndarray]) -> np.ndarray | None:
     return np.column_stack([mu[:n], tau[:n], theta[:n]])
 
 
-def _school_data() -> dict[str, np.ndarray] | None:
-    path = Path(__file__).resolve().parents[1] / "packs" / "P1" / "data.csv"
+def _school_data(sealed_root: Path | None = None) -> dict[str, np.ndarray] | None:
+    """Eight-schools observations. Scoring reads the sealed copy."""
+    if sealed_root is not None:
+        path = Path(sealed_root) / "frozen-inputs" / "P1" / "data.csv"
+    else:
+        path = Path(__file__).resolve().parents[1] / "packs" / "P1" / "data.csv"
     if not path.is_file():
         return None
     rows = [line.split(",") for line in path.read_text(encoding="utf-8").strip().splitlines()[1:]]
@@ -3959,6 +4206,15 @@ def _scale_failure(
         se_fit, ess_squares = screen_class_log_sd_se(draws)
         se_mode = "screen_class_kappa_9"
         scale_size_claim = "screen_class_kappa_le_9_only"
+    floor = _as_finite_float(spec.get("ess_floor"))
+    if (
+        floor is not None
+        and floor > 0.0
+        and se_fit is not None
+        and ess_squares is not None
+        and ess_squares < floor
+    ):
+        se_fit = float(se_fit * np.sqrt(float(ess_squares) / float(floor)))
     if detail is not None:
         detail["log_ratio"] = float(log_ratio)
         detail["log_side"] = "inside" if lo <= log_ratio <= hi else ("wide" if log_ratio > hi else "narrow")
@@ -3999,7 +4255,14 @@ def _scale_failure(
         # Half the supplied tail when both directions are science failures.
         # The narrow side keeps the full tail when the wide side is unevidenced.
         allow = z_log * float(np.sqrt(se_fit**2 + end_se**2))
-        log_fail = excess > allow
+        if not offset_hull:
+            # A tolerance radius and the Monte Carlo term do not add.
+            # The line is the wider of the two.
+            half = max(float(hi), allow)
+            log_fail = abs(log_ratio) > half
+            allow = half
+        else:
+            log_fail = excess > allow
     flat = _flat(draws)
     quant = scale.get("quantiles")
     qdist = None
@@ -4024,7 +4287,7 @@ def _scale_failure(
             if scale.get("wide_side") == "unevidenced" and log_ratio > hi:
                 return "WIDE_UNEVIDENCED"
             return "UNEVIDENCED"
-        q_limit = q_tol + allowance
+        q_limit = max(q_tol, allowance)
     q_fail = qdist is not None and q_limit is not None and qdist > q_limit
     if detail is not None:
         detail["log_fail"] = bool(log_fail)

@@ -267,7 +267,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is False
-    assert report["salt_changes"] is False
+    assert report["positions_accounted"] is False
 
 
 def test_subprocess_fails(tmp_path: Path) -> None:
@@ -299,6 +299,60 @@ def run_inference(data_path, seed):
     report = _check(tmp_path, source)
     assert report["engine_pass"] is False
     assert report["errors"]
+
+
+def test_sibling_module_imports(tmp_path: Path) -> None:
+    folder = tmp_path / "pkg"
+    folder.mkdir()
+    (folder / "model.py").write_text("def helper() -> float:\n    return 0.25\n", encoding="utf-8")
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+from model import helper
+
+def run_inference(data_path, seed):
+    shift = helper()
+    def logp(x):
+        return -0.5 * jnp.sum((x - shift) ** 2)
+    algo = blackjax.elliptical_slice(logp, mean=jnp.zeros(1), cov=jnp.eye(1))
+    state = algo.init(jnp.zeros(1))
+    step = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(folder, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_system_exit_is_an_engine_error_not_a_stale_pass(tmp_path: Path) -> None:
+    source = '''
+def run_inference(data_path, seed):
+    raise SystemExit(3)
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+    assert report["errors"]
+    assert report["infra"] is False
+
+
+def test_timeout_is_infrastructure(tmp_path: Path) -> None:
+    source = '''
+import time
+def run_inference(data_path, seed):
+    time.sleep(30)
+'''
+    solve, data = _write(tmp_path, source)
+    from v2.engine_harness import run_engine_check
+
+    report = run_engine_check(solve, data, seed=1, timeout_s=1.0)
+    assert report["engine_pass"] is False
+    assert report["infra"] is True
 
 
 def test_static_scan_rejects_closure_inspection(tmp_path: Path) -> None:

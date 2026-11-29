@@ -28,12 +28,13 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v10"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v11"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",
     "jax": "0.12.1",
     "jaxlib": "0.12.1",
+    "jaxtap": "0.3.1",
     "blackjax": "1.6.2",
     "arviz": "1.3.0",
 }

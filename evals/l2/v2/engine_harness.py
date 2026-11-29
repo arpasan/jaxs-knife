@@ -7,6 +7,12 @@ itself calls. A library frame, such as a BlackJAX progress bar, may call
 and records positions, including pytree leaves, from a harness-owned
 callback. The child is pinned to CPU.
 
+A counted step is one defined in the installed BlackJAX package. A
+user function wrapped in ``SamplingAlgorithm`` is not counted, and its
+return value is not a recorded position. A library ``build_kernel`` or
+``blackjax.nuts`` step is counted, including when the log-density is
+the solver's.
+
 Three salted processes use three seeds. Two unsalted processes repeat the
 first seed. The repeat must match at 1e-8 on CPU before any movement
 counts. Each scored continuous column must then move on at least 90% of
@@ -775,8 +781,34 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
     # The salt lives on this dict, not as a bare closed-over integer. Walking
     # the step's closure can still reach ``held``. The position match is the
     # check that does not trust the salt.
+    # Only a step defined in the installed BlackJAX package is counted, and
+    # only that step appends to ``positions``. A user function passed to
+    # ``SamplingAlgorithm`` does not become a BlackJAX kernel.
     counts: dict[str, Any] = {"steps": 0, "built": 0, "positions": [], "held": salt}
     original = SamplingAlgorithm.__new__
+    blackjax_root = Path(blackjax.__file__).resolve().parent
+
+    def _library_origin(fn: Any) -> bool:
+        """True when ``fn`` is defined inside the installed BlackJAX package."""
+        target = fn
+        for _ in range(8):
+            if getattr(target, "_jk_library", False):
+                return True
+            nxt = getattr(target, "__wrapped__", None)
+            if nxt is None:
+                nxt = getattr(target, "func", None)
+            if nxt is None or nxt is target:
+                break
+            target = nxt
+        code = getattr(target, "__code__", None)
+        filename = getattr(code, "co_filename", None)
+        if not isinstance(filename, str) or not filename:
+            return False
+        try:
+            Path(filename).resolve().relative_to(blackjax_root)
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _host_save(value: Any) -> None:
         # A dict or other pytree position is the usual BlackJAX style.
@@ -821,16 +853,22 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
             return out
 
         salted._jk_salted = True  # type: ignore[attr-defined]
+        salted._jk_library = True  # type: ignore[attr-defined]
         return salted
 
     def patched(cls: type, init: Any, step: Any) -> Any:
+        if not _library_origin(step):
+            return original(cls, init, step)
         counts["built"] += 1
         return original(cls, init, _wrap_step(step))
 
     def _wrap_builder(builder: Any) -> Any:
         def wrapped(*args: Any, **kwargs: Any) -> Any:
+            kernel = builder(*args, **kwargs)
+            if not _library_origin(kernel) and not _library_origin(builder):
+                return kernel
             counts["built"] += 1
-            return _wrap_step(builder(*args, **kwargs))
+            return _wrap_step(kernel)
 
         return wrapped
 

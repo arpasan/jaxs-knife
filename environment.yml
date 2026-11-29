@@ -1,5 +1,5 @@
 # Pinned to solver/requirements.lock.
-# Lock sha256: 27db489924f1e4c3f38db62729edfeda8369a3c1a6aad88aef9f076c805430be
+# Lock sha256: d7fe0ed48a2c35df657805f74719cd7a05d90173e46afc06841c7387268b9839
 # Wheel hashes are in solver/requirements.hashed.txt, written by
 # evals/l2/v2/arm_env_receipt.py. Matplotlib, seaborn, and bridgestan
 # are not in the lock and are not in this environment.

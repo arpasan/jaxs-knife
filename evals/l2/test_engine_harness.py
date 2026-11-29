@@ -913,3 +913,39 @@ def run_inference(data_path, seed):
     assert report["errors"] == [], report
     assert report["anchored"] is False, report
     assert report["engine_pass"] is False, report
+
+
+def test_numpy_sampling_algorithm_does_not_pass(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    class State:
+        def __init__(self, position):
+            self.position = position
+    def init(position):
+        return State(jnp.asarray(position, dtype=jnp.float64))
+    def step(rng_key, state):
+        bits = int(jax.random.bits(rng_key))
+        draw = np.random.default_rng(bits).normal(size=tuple(state.position.shape))
+        return State(jnp.asarray(draw, dtype=jnp.float64)), None
+    algo = blackjax.SamplingAlgorithm(init, step)
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(8):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    return az.from_dict({"posterior": {"x": np.stack(rows)[None, ...]}})
+'''
+    solve, data = _write(tmp_path, source)
+    report = run_engine_check(solve, data, seed=1, timeout_s=180.0)
+    assert report["errors"] == [], report
+    assert report["built"] == 0, report
+    assert report["anchored"] is False, report
+    assert report["engine_pass"] is False, report

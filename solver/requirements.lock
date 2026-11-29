@@ -18,6 +18,7 @@ h5netcdf==1.8.3
 h5py==3.16.0
 iniconfig==2.3.1
 jax==0.12.1
+jax-tap==0.3.1
 jaxlib==0.12.1
 joblib==1.6.0
 lazy-loader==0.6

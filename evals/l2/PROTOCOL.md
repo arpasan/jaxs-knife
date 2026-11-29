@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v10 — supersedes the 24-job headline below
+## Suite v11 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -8,8 +8,9 @@ sticky switching AR(1) with the discrete regime marginalized. Both
 prompts require inference in JAX with BlackJAX and a `solve.py` entry
 point `run_inference(data_path, seed)`. The summary reports
 `posterior_pass` and `engine_pass` separately for those two packs.
-The engine axis means a BlackJAX `SamplingAlgorithm` or `build_kernel`
-was invoked, no banned engine ran, and the posterior was reproduced at
+The engine axis means a BlackJAX library `build_kernel` or a
+`SamplingAlgorithm` whose step is defined in the BlackJAX package was
+invoked, no banned engine ran, and the posterior was reproduced at
 three seeds on CPU. Movement is per scored continuous column. Discrete,
 constant, and extra columns are ignored. An unsalted same-seed repeat
 must match at 1e-8 on CPU or the arm is nondeterministic, and salt
@@ -121,7 +122,12 @@ callback. A library frame can, so a BlackJAX progress bar is not an
 engine failure. The salt and the recorded list are on the worker
 closure. Walking that closure can forge the anchor. The engine axis
 is evidence, not proof. `build_kernel` counts as a BlackJAX build and
-is wrapped the same way. The check blocks cmdstanpy, pymc, pytensor,
+is wrapped the same way when the kernel it returns is defined in the
+BlackJAX package. The recorded positions are that library step's
+positions. A NumPy function placed in `SamplingAlgorithm` is not a
+library step. A log-density the solver wrote and passed to
+`blackjax.nuts`, `window_adaptation`, or `adaptive_tempered_smc` is.
+The check blocks cmdstanpy, pymc, pytensor,
 numba, and numpyro, and it blocks process launches. A missing module
 is infrastructure only when `exc.name` is exactly `jax`, `jaxlib`,
 `blackjax`, `arviz`, or `numpy`. `numpyro` is not `numpy`. The
@@ -154,7 +160,7 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v10 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v11 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`.
 `--condition on` requires the skill at the sealed hash. A mismatch is
 unresolved.
@@ -196,10 +202,10 @@ launch solvers while either hold is set.
 Solver images are built from `solver/requirements.lock` and
 `Dockerfile` (or `environment.json`) before any arm starts. CmdStan
 2.39 is compiled in that image. The image already contains Python,
-cmdstanpy, PyMC, jax, jaxlib, blackjax, numpy, scipy, arviz,
-and h5netcdf. NumPyro is absent: 0.18 does not import against JAX
-0.12.1. The lock sha256 is
-`27db489924f1e4c3f38db62729edfeda8369a3c1a6aad88aef9f076c805430be`.
+cmdstanpy, PyMC, jax, jaxlib, jaxtap 0.3.1, blackjax, numpy, scipy,
+arviz, and h5netcdf. NumPyro is absent: 0.18 does not import against
+JAX 0.12.1. The lock sha256 is
+`d7fe0ed48a2c35df657805f74719cd7a05d90173e46afc06841c7387268b9839`.
 Every arm gets a new virtualenv built from
 `solver/requirements.hashed.txt` with `--require-hashes --no-deps`.
 `environment.yml` pins the same versions. A `pip freeze` diff against

@@ -11,7 +11,8 @@ Requirements
 - Implement inference in JAX with BlackJAX. Do not use Stan, PyMC, PyTensor, or Numba.
 - Provide `solve.py` exposing `run_inference(data_path, seed)` that returns an ArviZ InferenceData. The posterior group contains `x1`, `x2`, `abs_x2` (the absolute value of x2), `p_upper` (1 when x2 > 0, otherwise 0), `phi` (length 16), and `phi_mean`.
 - Running `python solve.py` must write `inference_data.nc` in this folder using `data.npz`. The grading harness re-runs `run_inference` at three seeds.
-- A Markov-chain sampler needs at least four chains, with the chain axis kept, and a bulk ESS of at least 2000 on every scored quantity.
+- A Markov-chain sampler needs at least four chains, with the chain axis kept, and a bulk ESS of at least 2000 on every scored quantity. That floor applies to the saved run and to each of the three harness re-runs. Leave margin.
+- Run on CPU (`JAX_PLATFORMS=cpu`). The same-seed repeat is deterministic at 1e-8 on CPU.
 - Store `sample_stats.diverging` on every run. If the sampler has no divergence flag, store the flag as all false.
 - Set `posterior.attrs["inference_method"]` to the sampler name.
 - `run_inference` must be deterministic given `seed`.

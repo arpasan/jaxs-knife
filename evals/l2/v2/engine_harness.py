@@ -1,21 +1,24 @@
 """Executed BlackJAX check for packs X1 and X2.
 
 The child process blocks Stan, PyMC, PyTensor, Numba, and NumPyro, and it
-blocks process launches and JAX host callbacks. It wraps the
-``SamplingAlgorithm`` constructor and ``build_kernel``. The wrapper folds a
-fixed salt into the step key. A harness-owned debug callback records the
-position in both eager and traced steps. Solvers cannot call that callback.
+blocks process launches. It blocks JAX host callbacks that the solver
+itself calls. A library frame, such as a BlackJAX progress bar, may call
+``jax.debug.callback``. The wrapper folds a fixed salt into the step key
+and records positions, including pytree leaves, from a harness-owned
+callback. The child is pinned to CPU.
 
 Three salted processes use three seeds. Two unsalted processes repeat the
-first seed. The repeat must match at 1e-8 before any movement counts. Each
-scored continuous column must then move on at least 90% of its elements, and
-at least one of those columns must match a recorded BlackJAX position
-(identity, exp, tanh, or sigmoid). Discrete, constant, and extra columns
-are ignored. Movement of an unmatched array is not enough.
+first seed. The repeat must match at 1e-8 on CPU before any movement
+counts. Each scored continuous column must then move on at least 90% of
+its elements, and at least one of those columns must match one recorded
+coordinate by an exact strictly monotone map (identity, affine, exp, tanh,
+sigmoid, or softplus). Discrete, constant, and extra columns are ignored.
 
-The static scan rejects source that touches closure cells or this module.
-The salt is held on the worker's counter dict. Walking that closure can
-still reach it. The position match is what blocks a stolen-salt tick.
+This axis is evidence, not proof. The salt and the recorded-position list
+live on the wrapped step's closure. A solver that introspects that closure
+can forge both. The static scan deters the obvious tokens. It does not
+stop a split token or a deliberate read of harness internals. An
+``engine_pass`` is followed by a read of ``solve.py``.
 """
 
 from __future__ import annotations
@@ -36,8 +39,17 @@ import numpy as np
 
 BLOCKED_IMPORTS = ("cmdstanpy", "pymc", "pytensor", "numba", "numpyro")
 SUSPICIOUS = (
+    "inspect",
+    "getclosurevars",
+    "import gc",
+    "gc.",
+    "ctypes",
+    "sys._getframe",
     "__closure__",
     "cell_contents",
+    "__globals__",
+    "f_locals",
+    "f_back",
     "co_freevars",
     "func_closure",
     "cr_frame",
@@ -45,6 +57,7 @@ SUSPICIOUS = (
     "_jk_salt",
     "engine_harness",
 )
+ANCHOR_ATOL = 1e-5
 MIN_DRAWS = 8
 DRAW_ATOL = 1e-6
 REPEAT_ATOL = 1e-8
@@ -125,7 +138,15 @@ def run_engine_check(
     salt_changes = bool(
         deterministic and _each_moves(first.get("columns"), unsalted.get("columns"), chosen)
     )
-    anchored = bool(_any_anchor(first.get("columns"), first.get("recorded"), chosen))
+    anchored = bool(
+        _any_anchor(
+            first.get("columns"),
+            first.get("recorded"),
+            chosen,
+            first.get("position_rows"),
+            first.get("column_shapes"),
+        )
+    )
     positions_accounted = anchored
     n_draws = int(first.get("n_draws") or 0) if runs else 0
     steps = int(first.get("steps") or 0) if runs else 0
@@ -184,8 +205,18 @@ def _one_process(
     *,
     salt: int | None,
 ) -> dict[str, Any]:
+    # The worker writes into a copy. The saved inference_data.nc stays put.
+    trial = solve_py.resolve().parent
+    trial_copy = out_dir / "trial"
+    shutil.copytree(
+        trial,
+        trial_copy,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        dirs_exist_ok=False,
+    )
+    solve_copy = trial_copy / solve_py.name
     payload = {
-        "solve": str(solve_py.resolve()),
+        "solve": str(solve_copy),
         "data": str(data_path.resolve()),
         "seed": int(seed),
         "salt": None if salt is None else int(salt),
@@ -193,16 +224,18 @@ def _one_process(
         "nc": str(out_dir / "inference_data.nc"),
         "meta": str(out_dir / "meta.json"),
         "recorded": str(out_dir / "recorded.npy"),
+        "steps": str(out_dir / "steps.npy"),
     }
     command = [sys.executable, "-m", "evals.l2.v2.engine_harness", "--worker", json.dumps(payload)]
     repo = str(Path(__file__).resolve().parents[3])
     env = os.environ.copy()
     previous = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = repo if not previous else repo + os.pathsep + previous
+    env["JAX_PLATFORMS"] = "cpu"
     try:
         completed = subprocess.run(
             command,
-            cwd=str(solve_py.resolve().parent),
+            cwd=str(trial_copy),
             env=env,
             capture_output=True,
             text=True,
@@ -232,10 +265,16 @@ def _one_process(
             columns[name] = np.asarray(loaded[key], dtype=np.float64)
     recorded_path = Path(payload["recorded"])
     recorded = np.load(recorded_path) if recorded_path.is_file() else np.array([], dtype=np.float64)
+    steps_path = Path(str(payload["steps"]))
+    steps = np.load(steps_path) if steps_path.is_file() else None
+    shapes_raw = meta.get("column_shapes") if isinstance(meta.get("column_shapes"), dict) else {}
+    shapes = {str(name): tuple(int(dim) for dim in dims) for name, dims in shapes_raw.items()}
     meta["draws"] = draws
     meta["raw"] = raw
     meta["columns"] = columns
     meta["recorded"] = np.asarray(recorded, dtype=np.float64)
+    meta["position_rows"] = steps
+    meta["column_shapes"] = shapes
     meta["positions_accounted"] = bool(meta.get("positions_accounted"))
     meta["traced_only"] = int(np.asarray(recorded).size) == 0
     nc_path = Path(payload["nc"])
@@ -316,9 +355,14 @@ def _each_moves(left: Any, right: Any, names: Sequence[str]) -> bool:
     return all(_bulk_differs(left.get(name), right.get(name)) for name in names)
 
 
-def _anchors(values: Any, recorded: Any) -> bool:
-    """Identity, or the exp / tanh / sigmoid image of a recorded coordinate."""
-    flat = _finite(values)
+def _in_pool(candidate: np.ndarray, pool: np.ndarray) -> bool:
+    if candidate.size == 0 or pool.size == 0:
+        return False
+    share = float(np.mean(np.isin(np.round(candidate, 5), pool)))
+    return share >= 0.90
+
+
+def _pool_hit(flat: np.ndarray, recorded: np.ndarray) -> bool:
     recorded = _finite(recorded)
     if flat.size == 0 or recorded.size == 0:
         return False
@@ -334,19 +378,120 @@ def _anchors(values: Any, recorded: Any) -> bool:
     if unit.size >= 0.9 * flat.size:
         clipped = np.clip(unit, 1e-6, 1.0 - 1e-6)
         candidates.append(np.log(clipped / (1.0 - clipped)))
-    for candidate in candidates:
-        if candidate.size == 0:
-            continue
-        share = float(np.mean(np.isin(np.round(candidate, 5), pool)))
-        if share >= 0.90:
+    return any(_in_pool(candidate, pool) for candidate in candidates if candidate.size)
+
+
+def _softplus(z: np.ndarray) -> np.ndarray:
+    clipped = np.clip(z, -40.0, 40.0)
+    return np.where(z > 20.0, z, np.log1p(np.exp(clipped)))
+
+
+def _sigmoid(z: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -40.0, 40.0)))
+
+
+def _residual(left: np.ndarray, right: np.ndarray) -> float:
+    if left.shape != right.shape or left.size == 0:
+        return float("inf")
+    finite = np.isfinite(left) & np.isfinite(right)
+    if int(finite.sum()) != left.size:
+        return float("inf")
+    return float(np.max(np.abs(left - right)))
+
+
+def _affine_hit(values: np.ndarray, stream: np.ndarray) -> bool:
+    """True when ``values`` is an exact affine image of one coordinate stream."""
+    if values.shape != stream.shape or values.size < MIN_DRAWS:
+        return False
+    design = np.column_stack([np.ones(stream.size), stream])
+    try:
+        coef, _residuals, rank, _singular = np.linalg.lstsq(design, values, rcond=None)
+    except np.linalg.LinAlgError:
+        return False
+    if int(rank) < 2 or abs(float(coef[1])) <= 1e-8:
+        return False
+    return _residual(design @ coef, values) <= ANCHOR_ATOL
+
+
+def _link_hit(values: np.ndarray, stream: np.ndarray) -> bool:
+    """Identity, exp, tanh, sigmoid, or softplus of one recorded coordinate."""
+    if values.shape != stream.shape or values.size < MIN_DRAWS:
+        return False
+    images = (
+        stream,
+        np.exp(np.clip(stream, -40.0, 40.0)),
+        np.tanh(stream),
+        _sigmoid(stream),
+        _softplus(stream),
+    )
+    return any(_residual(values, image) <= ANCHOR_ATOL for image in images)
+
+
+def _paired(values: np.ndarray, stream: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Align a returned column with the tail of one recorded coordinate."""
+    if stream.size < values.size or values.size < MIN_DRAWS:
+        return []
+    tail = stream[-values.size :]
+    return [(values, tail)]
+
+
+def _coordinate_hit(flat: np.ndarray, steps: Any) -> bool:
+    if not isinstance(steps, np.ndarray) or steps.ndim != 2 or steps.shape[0] < MIN_DRAWS:
+        return False
+    for index in range(steps.shape[1]):
+        stream = np.asarray(steps[:, index], dtype=np.float64)
+        for values, paired in _paired(flat, stream):
+            if _affine_hit(values, paired) or _link_hit(values, paired):
+                return True
+    return False
+
+
+def _column_slices(flat: np.ndarray, shape: Sequence[int] | None) -> list[np.ndarray]:
+    """The whole column, plus each element of a short trailing axis.
+
+    A length-16 ``phi`` can anchor one coordinate at a time.
+    """
+    slices = [flat]
+    if not shape or len(shape) < 1:
+        return slices
+    width = int(shape[-1])
+    if width <= 1 or width > 32 or flat.size % width != 0:
+        return slices
+    slices.extend(flat[offset::width] for offset in range(width))
+    return slices
+
+
+def _anchors(values: Any, recorded: Any, steps: Any = None, shape: Sequence[int] | None = None) -> bool:
+    """A scored column matches one recorded coordinate.
+
+    The match is identity, an exact affine map, or exp, tanh, sigmoid, or
+    softplus. The pool check covers a returned column whose draws are not
+    aligned with the tail of the trace.
+    """
+    raw = np.asarray(values, dtype=np.float64).ravel()
+    finite = raw[np.isfinite(raw)]
+    if finite.size == 0:
+        return False
+    if _pool_hit(finite, recorded):
+        return True
+    if not np.all(np.isfinite(raw)):
+        return False
+    for piece in _column_slices(raw, shape):
+        if piece is not raw and _pool_hit(piece, recorded):
+            return True
+        if _coordinate_hit(piece, steps):
             return True
     return False
 
 
-def _any_anchor(columns: Any, recorded: Any, names: Sequence[str]) -> bool:
+def _any_anchor(columns: Any, recorded: Any, names: Sequence[str], steps: Any = None, shapes: Mapping[str, Sequence[int]] | None = None) -> bool:
     if not names or not isinstance(columns, dict):
         return False
-    return any(_anchors(columns.get(name), recorded) for name in names)
+    shapes = shapes or {}
+    return any(
+        _anchors(columns.get(name), recorded, steps, shapes.get(name))
+        for name in names
+    )
 
 
 def _bulk_differs(left: Any, right: Any) -> bool:
@@ -418,10 +563,26 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
     experimental = getattr(jax, "experimental", None)
     if experimental is not None and hasattr(experimental, "io_callback"):
         experimental.io_callback = _callback_denied
-    # Capture the callback before the public name is denied. The wrapper
-    # calls this object. A solver that calls jax.debug.callback gets the denial.
+    # The wrapper calls the real callback. A solver frame that calls the
+    # public name is denied. A library frame, such as a progress bar, is not.
     real_callback = jax.debug.callback
-    jax.debug.callback = _callback_denied  # type: ignore[attr-defined]
+
+    def _called_from_solver() -> bool:
+        frame = sys._getframe()
+        while frame is not None:
+            filename = frame.f_code.co_filename
+            if "importlib" in filename or filename.endswith("engine_harness.py"):
+                frame = frame.f_back
+                continue
+            return filename.startswith(user_root)
+        return False
+
+    def _debug_callback(*args: Any, **kwargs: Any) -> Any:
+        if _called_from_solver():
+            raise RuntimeError("host callback is blocked")
+        return real_callback(*args, **kwargs)
+
+    jax.debug.callback = _debug_callback  # type: ignore[attr-defined]
 
     # The salt lives on this dict, not as a bare closed-over integer. Walking
     # the step's closure can still reach ``held``. The position match is the
@@ -430,12 +591,22 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
     original = SamplingAlgorithm.__new__
 
     def _host_save(value: Any) -> None:
+        # A dict or other pytree position is the usual BlackJAX style.
+        # Flatten the leaves. A single array is one leaf.
         try:
-            flat = np.asarray(value, dtype=np.float64).ravel()
+            leaves = jax.tree_util.tree_leaves(value)
         except Exception:  # noqa: BLE001 — a tracer that will not concretize
-            return
-        if flat.size and np.isfinite(flat).any():
-            counts["positions"].append(flat)
+            leaves = [value]
+        flats: list[np.ndarray] = []
+        for leaf in leaves:
+            try:
+                flat = np.asarray(leaf, dtype=np.float64).ravel()
+            except Exception:  # noqa: BLE001
+                continue
+            if flat.size and np.isfinite(flat).any():
+                flats.append(flat)
+        if flats:
+            counts["positions"].append(np.concatenate(flats))
 
     def _host_callback(value: Any) -> None:
         try:
@@ -537,10 +708,17 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
         names = sorted(posterior.data_vars)
         if not names:
             raise RuntimeError("posterior is empty")
-        pieces = [np.asarray(posterior[name].values, dtype=np.float64).ravel() for name in names]
+        arrays = [np.asarray(posterior[name].values, dtype=np.float64) for name in names]
+        shapes = {name: list(array.shape) for name, array in zip(names, arrays)}
+        pieces = [array.ravel() for array in arrays]
         draws = np.concatenate(pieces)
         recorded_parts = counts["positions"]
         recorded = np.concatenate(recorded_parts) if recorded_parts else np.array([], dtype=np.float64)
+        uniform = bool(recorded_parts) and all(
+            part.ndim == 1 and part.size == recorded_parts[0].size for part in recorded_parts
+        )
+        if uniform:
+            np.save(str(payload["steps"]), np.stack(recorded_parts))
         raw_pieces: list[np.ndarray] = []
         coverages: list[float] = []
         column_payload: dict[str, np.ndarray] = {}
@@ -565,6 +743,7 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
             "infra": False,
             "positions_accounted": bool(positions_accounted),
             "column_names": names,
+            "column_shapes": shapes,
         }
     except BaseException as exc:  # noqa: BLE001 — SystemExit and ImportError must be reported
         meta = {

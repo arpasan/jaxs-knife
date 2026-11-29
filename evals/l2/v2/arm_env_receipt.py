@@ -65,6 +65,29 @@ def arm_freeze_void(installed: str, after_arm: str) -> bool:
     return installed != after_arm
 
 
+def record_engine_code_read(receipt: dict[str, object], pack: str, solve_text: str, forged: bool, note: str) -> dict[str, object]:
+    """Record the operator's read of ``solve.py`` after an engine pass.
+
+    ``forged`` is the operator's judgment that the file introspects the
+    harness or writes into its recorded positions. This function stores
+    that judgment. It does not decide it. A true ``forged`` voids the
+    engine credit for that pack.
+    """
+    reads = receipt.get("engine_code_reads")
+    if not isinstance(reads, list):
+        reads = []
+        receipt["engine_code_reads"] = reads
+    reads.append(
+        {
+            "pack": pack,
+            "forged": bool(forged),
+            "note": note,
+            "solve_sha256": hashlib.sha256(solve_text.encode("utf-8")).hexdigest(),
+        }
+    )
+    return receipt
+
+
 def host_facts(python: Path) -> dict[str, object]:
     """Record the interpreter, the lock, and the checks an arm receipt needs.
 

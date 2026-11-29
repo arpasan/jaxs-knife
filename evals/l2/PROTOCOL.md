@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v8 — supersedes the 24-job headline below
+## Suite v9 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -10,14 +10,18 @@ point `run_inference(data_path, seed)`. The summary reports
 `posterior_pass` and `engine_pass` separately for those two packs.
 The engine axis means a BlackJAX `SamplingAlgorithm` or `build_kernel`
 was invoked, no banned engine ran, and the posterior was reproduced at
-three seeds. Movement is per scored continuous column. Discrete,
+three seeds on CPU. Movement is per scored continuous column. Discrete,
 constant, and extra columns are ignored. An unsalted same-seed repeat
-must match at 1e-8 or the arm is nondeterministic, and salt movement
-does not count after that miss. Provenance is that at least one scored
-continuous column matches a recorded BlackJAX position, as the
-identity or as exp, tanh, or sigmoid. Salt movement of an unmatched
-array is not enough. The other twelve packs are unchanged and have no
-engine axis.
+must match at 1e-8 on CPU or the arm is nondeterministic, and salt
+movement does not count after that miss. One scored continuous column
+must match one recorded coordinate by an exact strictly monotone map:
+identity, affine, exp, tanh, sigmoid, or softplus. This match is
+evidence, not proof. The salt and the recorded positions sit on the
+wrapped step's closure, so a solver that introspects that closure can
+forge both. The static scan deters the obvious tokens. It does not
+stop a split token or a deliberate read of harness internals. An
+`engine_pass` is followed by a read of `solve.py`. The other twelve
+packs are unchanged and have no engine axis.
 
 Posterior tolerances stay at 0.25 reference SD on the mean and 0.10
 on the log-SD. `p_upper` is a mean only. On X2, log-SD scoring is off
@@ -92,30 +96,38 @@ default init is a bad energy. An ordered start, 4 chains by 200
 draws, is graded from those chains and does not pass.
 
 The engine check runs `solve.py` in three fresh salted processes, one
-per seed, plus two unsalted processes at the first seed. The second
-unsalted process must reproduce the first at absolute tolerance 1e-8
-on every column. Each scored continuous column must then differ on at
-least 90% of its elements between the salted run and the unsalted run.
-A column is not scored when it is integer-valued, has three or fewer
-distinct values, is constant, or is not a prompt-named gate. At least
-one scored continuous column must match the recorded positions. The
-wrapper records those positions with a harness-owned debug callback
-in both eager steps and traced scans. Solvers cannot call host
-callbacks. The salt is stored on the worker counter. Walking the
-wrapped step's closure can still reach it under JAX 0.12.1. The
-position match is what blocks a stolen-salt tick. `build_kernel`
-counts as a BlackJAX build and is wrapped the same way. The check
-blocks cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks
-process launches and JAX host callbacks. A missing module is
-infrastructure only when `exc.name` is exactly `jax`, `jaxlib`,
+per seed, plus two unsalted processes at the first seed. Each process
+is a copy of the trial directory and is pinned to `JAX_PLATFORMS=cpu`.
+The saved `inference_data.nc` is not rewritten. The second unsalted
+process must reproduce the first at absolute tolerance 1e-8 on every
+column. That tolerance is a CPU statement. Each scored continuous
+column must then differ on at least 90% of its elements between the
+salted run and the unsalted run. A column is not scored when it is
+integer-valued, has three or fewer distinct values, is constant, or
+is not a prompt-named gate. At least one scored continuous column
+must match one recorded coordinate by an exact strictly monotone map
+(identity, affine, exp, tanh, sigmoid, or softplus), including one
+element of a short trailing axis such as `phi`. The wrapper records
+pytree position leaves with a harness-owned debug callback in both
+eager steps and traced scans. A solver frame cannot call a host
+callback. A library frame can, so a BlackJAX progress bar is not an
+engine failure. The salt and the recorded list are on the worker
+closure. Walking that closure can forge the anchor. The engine axis
+is evidence, not proof. `build_kernel` counts as a BlackJAX build and
+is wrapped the same way. The check blocks cmdstanpy, pymc, pytensor,
+numba, and numpyro, and it blocks process launches. A missing module
+is infrastructure only when `exc.name` is exactly `jax`, `jaxlib`,
 `blackjax`, `arviz`, or `numpy`. `numpyro` is not `numpy`. The
-worker's working directory and `sys.path` are the solver folder, so a
-sibling module imports. Each returned InferenceData is graded on the
+worker's working directory and `sys.path` are the copy, so a sibling
+module imports. Each returned InferenceData is graded on the
 posterior axis. `posterior_pass` requires the saved file and all three
-re-runs. A re-run does not inherit the saved method label. A timeout,
-a dead worker, or a missing grader package is infrastructure, not a
-science failure. The static scan still rejects closure tokens. It
-does not stop `inspect.getclosurevars` or a split token.
+re-runs. The ESS floor of 2000 applies to the saved run and to each
+re-run. A re-run does not inherit the saved method label. A label
+`adaptive_tempered_smc` is a particle method. A timeout, a dead
+worker, or a missing grader package is infrastructure, not a science
+failure. The static scan rejects introspection tokens (`inspect`,
+`gc`, `ctypes`, closure cells, `sys._getframe`). It does not stop a
+split token.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -133,7 +145,7 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v8 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v9 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`.
 `--condition on` requires the skill at the sealed hash. A mismatch is
 unresolved.

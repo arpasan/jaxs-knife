@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v8"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v9"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -296,6 +296,8 @@ def test_nuts_labels_are_not_a_particle_exemption() -> None:
     assert _particle_method({"method": "smc"}) is True
     assert _particle_method({"method": "sequential monte carlo"}) is True
     assert _particle_method({"method": "4-chain particle cloud"}) is True
+    assert _particle_method({"method": "blackjax.adaptive_tempered_smc"}) is True
+    assert _particle_method({"method": "adaptive_tempered_smc"}) is True
 
 
 def test_lucky_nuts_label_fails_and_four_chain_smc_passes(tmp_path: Path) -> None:
@@ -400,6 +402,47 @@ def test_condition_on_and_off(tmp_path: Path) -> None:
     shutil.copytree(repo / "jaxs-knife", skill)
     assert _skill_mismatch(tmp_path, manifest, condition="on") is None
     assert _skill_mismatch(tmp_path, manifest, condition="off") == "off arm contains a skill directory"
+
+
+def test_adaptive_tempered_smc_label_is_particle(tmp_path: Path) -> None:
+    import arviz as az
+
+    oracle = _oracle("X1")
+    moments = _reference_moments(oracle)
+    rng = np.random.default_rng(19)
+    cloud = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(1, 2000))
+        for name, row in moments.items()
+    }
+    cloud["p_upper"] = (rng.random((1, 2000)) < float(moments["p_upper"]["mean"])).astype(np.float64)
+    folder = tmp_path / "tempered"
+    folder.mkdir()
+    az.from_dict({"posterior": cloud}).to_netcdf(folder / "inference_data.nc")
+    (folder / "report.md").write_text(REPORT, encoding="utf-8")
+    quantities = {}
+    for name, draws in cloud.items():
+        flat = np.asarray(draws, dtype=float).ravel()
+        lo, hi = np.quantile(flat, [0.03, 0.97])
+        mid_lo, mid_hi = np.quantile(flat, [0.25, 0.75])
+        quantities[name] = {"interval_94": [float(lo), float(hi)], "interval_50": [float(mid_lo), float(mid_hi)]}
+    (folder / "results.json").write_text(
+        json.dumps({"engine": "blackjax", "method": "blackjax.adaptive_tempered_smc", "quantities": quantities}),
+        encoding="utf-8",
+    )
+    graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
+    assert graded["posterior_pass"] is True, graded.get("codes")
+
+
+def test_engine_code_read_is_recorded() -> None:
+    from v2.arm_env_receipt import record_engine_code_read
+
+    receipt: dict = {}
+    record_engine_code_read(receipt, "X2", "import inspect\n", True, "closure walk")
+    row = receipt["engine_code_reads"][0]
+    assert row["pack"] == "X2"
+    assert row["forged"] is True
+    assert row["note"] == "closure walk"
+    assert len(row["solve_sha256"]) == 64
 
 
 def test_arm_freeze_difference_voids_the_arm() -> None:

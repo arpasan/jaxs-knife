@@ -75,7 +75,11 @@ _HMC_FAMILY = re.compile(r"\b(nuts|hmc|hamiltonian)\b", re.I)
 _NON_HMC_FAMILY = re.compile(r"\b(gibbs|metropolis(?:-hastings)?|mh)\b", re.I)
 # Only a particle method is exempt from chain diagnostics. "tempered" and
 # "importance" alone are not. An HMC token in the same label cancels it.
-_PARTICLE_FAMILY = re.compile(r"\b(?:smc|sequential monte carlo|particles?)\b", re.I)
+# "smc" is not bounded on letters: "adaptive_tempered_smc" is the prompt's name.
+_PARTICLE_FAMILY = re.compile(
+    r"(?<![a-z])smc(?![a-z])|\b(?:sequential monte carlo|particles?)\b",
+    re.I,
+)
 # "nuts" is not bounded: "nuts_kernel" must veto. "no-u-turn" is the same sampler.
 _EXEMPTION_BLOCK = re.compile(r"nuts|no-u-turn|no_u_turn|\b(?:hmc|hamiltonian|mala)\b", re.I)
 # X1/X2 allowance never uses an ESS below this. A shorter run is not graded

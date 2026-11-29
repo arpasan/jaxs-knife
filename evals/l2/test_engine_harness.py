@@ -576,3 +576,183 @@ def run_inference(data_path, seed):
     assert report["engine_pass"] is True, report
     assert report["built"] >= 1
     assert report["anchored"] is True
+
+
+def test_affine_noncentered_columns_anchor(tmp_path: Path) -> None:
+    source = '''
+import os
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    if os.environ.get("JAX_PLATFORMS") != "cpu":
+        raise RuntimeError("not pinned to cpu")
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0, 1.0]))
+    state = algo.init(jnp.zeros(2))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(16):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    pos = np.stack(rows)
+    x1 = 2.0 * pos[:, 0]
+    x2 = 1.55 + 2.0 * pos[:, 1]
+    return az.from_dict({"posterior": {"x1": x1[None, ...], "x2": x2[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["anchored"] is True
+
+
+def test_softplus_sigma_anchors(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(16):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position).reshape(-1)[0])
+    z = np.asarray(rows)
+    sigma = np.where(z > 20.0, z, np.log1p(np.exp(np.clip(z, -40.0, 40.0))))
+    return az.from_dict({"posterior": {"sigma": sigma[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["anchored"] is True
+
+
+def test_dict_position_anchors(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(q):
+        return -0.5 * jnp.sum(q["mu"] ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init({"mu": jnp.zeros(1)})
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(16):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position["mu"]).reshape(-1))
+    draws = np.stack(rows)[None, ...]
+    return az.from_dict({"posterior": {"mu": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["anchored"] is True
+
+
+def test_harness_does_not_rewrite_the_saved_file(tmp_path: Path) -> None:
+    import hashlib
+
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    open("inference_data.nc", "wb").write(b"harness-overwrite")
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(8):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    return az.from_dict({"posterior": {"x": np.stack(rows)[None, ...]}})
+'''
+    solve, data = _write(tmp_path, source)
+    saved = solve.parent / "inference_data.nc"
+    saved.write_bytes(b"original-saved-file")
+    digest = hashlib.sha256(saved.read_bytes()).hexdigest()
+    report = run_engine_check(solve, data, seed=1, timeout_s=180.0)
+    assert hashlib.sha256(saved.read_bytes()).hexdigest() == digest
+    assert report["engine_pass"] is True, report
+
+
+def test_solver_debug_callback_fails(tmp_path: Path) -> None:
+    source = '''
+import jax
+import jax.numpy as jnp
+import arviz as az
+import numpy as np
+
+def run_inference(data_path, seed):
+    jax.debug.callback(lambda v: None, jnp.array(0.0))
+    return az.from_dict({"posterior": {"x": np.zeros((1, 8))}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False
+    assert report["errors"]
+
+
+def test_library_debug_callback_does_not_fail(tmp_path: Path) -> None:
+    helper = tmp_path / "libcb.py"
+    helper.write_text(
+        "def ping(value):\n"
+        "    import jax\n"
+        "    jax.debug.callback(lambda v: None, value)\n",
+        encoding="utf-8",
+    )
+    source = f'''
+import importlib.util
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    spec = importlib.util.spec_from_file_location("libcb", {str(helper)!r})
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ping(jnp.array(0.0))
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(8):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    return az.from_dict({{"posterior": {{"x": np.stack(rows)[None, ...]}}}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+
+
+def test_static_scan_rejects_introspection(tmp_path: Path) -> None:
+    source = "import inspect\ndef run_inference(data_path, seed):\n    return inspect.getclosurevars\n"
+    solve, _data = _write(tmp_path, source)
+    hits = static_scan(solve)
+    assert any("inspect" in hit for hit in hits)

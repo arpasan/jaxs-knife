@@ -83,11 +83,21 @@ the reported 94% interval.
    tree. New chat. Paste the prompt for that tree.
 4. Score each arm from the repository root, with no `PYTHONPATH` set:
 
-   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v8 --manifest-sha256 <published digest> --condition on`
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v9 --manifest-sha256 <published digest> --condition on`
 
    Use `--condition off` for an off arm. `on` requires the skill at the
    sealed `skill_tree_sha256`. `off` requires no `.cursor/skills`.
    Anything else is unresolved for that pack.
+
+   Arms run on CPU. The harness sets `JAX_PLATFORMS=cpu`. The 1e-8
+   same-seed repeat is a CPU statement.
+
+   For every X1 or X2 pack with `engine_pass` true, read `solve.py`
+   for introspection or a write into harness internals (`inspect`,
+   `gc`, `ctypes`, closure cells, the recorded position list). Record
+   that read on the arm receipt with `record_engine_code_read` from
+   `evals/l2/v2/arm_env_receipt.py`. A forged read voids the engine
+   credit. The engine axis is evidence, not proof.
 
    The command refuses to grade when that digest is not the manifest
    file's sha256. It also refuses a seal whose `run_ready` is false.

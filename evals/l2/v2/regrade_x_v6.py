@@ -88,6 +88,29 @@ def _kappa(values: np.ndarray) -> float:
     return float(np.mean((flat - flat.mean()) ** 4) / sd**4)
 
 
+def _kappa_weighted(values: np.ndarray, weights: np.ndarray) -> float:
+    """Fourth standardized moment of a weighted sample.
+
+    Equal-weight concatenation of the two X1 basins is a symmetric
+    two-point mixture and has kappa near 1. The scored mixture uses the
+    bridge weight, so the weights have to travel with the draws.
+    """
+    flat = np.asarray(values, dtype=np.float64).ravel()
+    w = np.asarray(weights, dtype=np.float64).ravel()
+    ok = np.isfinite(flat) & np.isfinite(w) & (w > 0.0)
+    flat = flat[ok]
+    w = w[ok]
+    if flat.size == 0 or float(w.sum()) <= 0.0:
+        return float("nan")
+    w = w / float(w.sum())
+    mean = float(np.sum(w * flat))
+    var = float(np.sum(w * (flat - mean) ** 2))
+    if not np.isfinite(var) or var <= 0.0:
+        return float("nan")
+    fourth = float(np.sum(w * (flat - mean) ** 4))
+    return float(fourth / var**2)
+
+
 def _log_sd_se(sd: float, mean_se: float, kappa: float) -> float:
     if not np.isfinite(sd) or sd <= 0.0 or not np.isfinite(mean_se) or mean_se <= 0.0:
         return float("nan")
@@ -253,7 +276,19 @@ def run_x1(public: Mapping[str, np.ndarray]) -> dict[str, Any]:
     q_minus = _x1_columns(minus_all)
     reference = mixture_moments(q_plus, q_minus, float(np.mean(weights)))
     mean_se, _ignored = _x1_uncertainty(q_plus, q_minus, weights, reference)
-    kappa = {name: _kappa(np.concatenate([q_plus[name].ravel(), q_minus[name].ravel()])) for name in reference}
+    bridge_weight = float(np.mean(weights))
+    kappa = {}
+    for name in reference:
+        plus = np.asarray(q_plus[name], dtype=np.float64).ravel()
+        minus = np.asarray(q_minus[name], dtype=np.float64).ravel()
+        joined = np.concatenate([plus, minus])
+        wts = np.concatenate(
+            [
+                np.full(plus.size, bridge_weight / max(plus.size, 1)),
+                np.full(minus.size, (1.0 - bridge_weight) / max(minus.size, 1)),
+            ]
+        )
+        kappa[name] = _kappa_weighted(joined, wts)
     log_se = {name: _log_sd_se(float(reference[name]["sd"]), float(mean_se[name]), kappa[name]) for name in reference}
     oracle = _oracle(reference, mean_se, log_se, kappa, mean_only=set(MEAN_ONLY), family="x1-sensor")
     span = float(max(weights) - min(weights))
@@ -444,6 +479,8 @@ def run_x1(public: Mapping[str, np.ndarray]) -> dict[str, Any]:
         "prior_init_n": n_total,
         "prior_init_shuffled_rate": shuf_rate,
         "prior_init_three_seed_shuffle_rate": shuf_rate**3,
+        "prior_init_shuffle_rate_is_estimate": True,
+        "prior_init_joint_assumes_independence": True,
     }
     cleaned: dict[str, Any] = {}
     for name, row in controls.items():
@@ -454,8 +491,10 @@ def run_x1(public: Mapping[str, np.ndarray]) -> dict[str, Any]:
     oracle["controls"] = cleaned
     oracle["note"] = (
         f"Chain-preserving prior-init false-pass rate {n_pass}/{n_total} = {chain_rate:.3f}. "
-        f"Shuffled-chain rate {shuffled_pass}/{n_total} = {shuf_rate:.3f}; three independent seeds give {shuf_rate**3:.4f}. "
-        "log_sd_se is sqrt(kappa-1)/(2 sqrt(ESS)) from the bridge mean_se, not the span of log sd across five weights."
+        f"Shuffled-chain rate {shuffled_pass}/{n_total} = {shuf_rate:.3f} is an estimate; "
+        f"(rate)^3 = {shuf_rate**3:.4f} assumes independence and is not a three-seed measurement. "
+        "log_sd_se is sqrt(kappa-1)/(2 sqrt(ESS)) from the bridge mean_se, not the span of log sd across five weights. "
+        "x2 kappa is the bridge-weighted mixture, not an equal-weight concatenation."
     )
     print("x1 chain rate", chain_rate, "shuffle", shuf_rate, "cube", shuf_rate**3, flush=True)
     return {"oracle": oracle, "controls": controls, "smc": smc_rows, "weights": weights}

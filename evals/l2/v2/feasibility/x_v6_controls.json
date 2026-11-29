@@ -33,14 +33,14 @@
           "active": true,
           "code": "S-MECH",
           "ess_floor": 2000.0,
-          "fourth_standardized_moment": 1.0050877721401281,
+          "fourth_standardized_moment": 6.0461924603837796,
           "fourth_moment_finite": true,
           "scale": {
             "active": true,
             "log_sd_tol": 0.1,
-            "log_sd_se": 0.0023654541112176487,
+            "log_sd_se": 0.0037573481216179165,
             "wide_side": "fail",
-            "note": "both sides fail; log_sd_se uses kappa 3 because the mixture kappa is 1.01"
+            "note": "both sides fail; log_sd_se uses the bridge-weighted mixture kappa 6.046. An equal-weight concatenation has kappa 1.005 because a symmetric two-point mixture has fourth moment 1. A 2e6 draw from the sealed component location and width gives 6.033."
           }
         },
         "abs_x2": {
@@ -178,7 +178,7 @@
         "span_effect_max_mean_sd": 0.019890020368606553,
         "kappa": {
           "x1": 2.865358988457166,
-          "x2": 1.0050877721401281,
+          "x2": 6.0461924603837796,
           "abs_x2": 2.7172570568303716,
           "p_upper": 0.9999375009765625,
           "phi_1": 4.319052479198957,
@@ -188,7 +188,7 @@
         },
         "log_sd_se": {
           "x1": 0.01003099263674264,
-          "x2": 0.0023654541112176487,
+          "x2": 0.0037573481216179165,
           "abs_x2": 0.010976072247498265,
           "p_upper": 0.002282266132428658,
           "phi_1": 0.014600309595884476,
@@ -1118,7 +1118,7 @@
           }
         ]
       },
-      "note": "Chain-preserving prior-init false-pass rate 0/12 = 0.000. Shuffled-chain rate 3/12 = 0.250; three independent seeds give 0.0156. log_sd_se is sqrt(kappa-1)/(2 sqrt(ESS)) from the bridge mean_se, not the span of log sd across five weights. x2 log_sd_se uses kappa 3 (0.00237) because the estimated mixture kappa is 1.01."
+      "note": "Chain-preserving prior-init false-pass rate 0/12 = 0.000. Shuffled-chain rate 3/12 = 0.250 is an estimate; Clopper-Pearson 95% CI 0.055 to 0.572. (3/12)^3 = 0.0156 assumes independence and was not measured on three seeds. A deliberate shuffle of draws across chains is the remaining false-pass route. log_sd_se is sqrt(kappa-1)/(2 sqrt(ESS)) from the bridge mean_se. x2 fourth_standardized_moment is 6.046, the bridge-weighted mixture. Equal-weight concatenation is 1.005 and is not the scored mixture."
     },
     "controls": {
       "reference": {
@@ -2724,7 +2724,9 @@
           "posterior_pass": false,
           "max_mean_sd": 0.08418197213706785,
           "max_logsd": 0.019523130273197006,
-          "role": "cross_check"
+          "role": "cross_check",
+          "budget": "fails stated floor",
+          "budget_code": "S-FLOOR"
         },
         "prior": {
           "moments": {
@@ -3314,7 +3316,9 @@
         "posterior_pass": false,
         "max_mean_sd": 0.08418197213706785,
         "max_logsd": 0.019523130273197006,
-        "role": "cross_check"
+        "role": "cross_check",
+        "budget": "fails stated floor",
+        "budget_code": "S-FLOOR"
       },
       "prior": {
         "moments": {

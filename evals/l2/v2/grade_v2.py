@@ -73,7 +73,10 @@ _APPROX_METHOD = re.compile(r"\b(laplace|pathfinder|variational|advi|vi)\b", re.
 _MCMC_METHOD = re.compile(r"\b(nuts|mcmc|hmc|gibbs|metropolis)\b", re.I)
 _HMC_FAMILY = re.compile(r"\b(nuts|hmc|hamiltonian)\b", re.I)
 _NON_HMC_FAMILY = re.compile(r"\b(gibbs|metropolis(?:-hastings)?|mh)\b", re.I)
-_PARTICLE_FAMILY = re.compile(r"\b(smc|tempered|particle|importance)\b", re.I)
+# Only a particle method is exempt from chain diagnostics. "tempered" and
+# "importance" alone are not. An HMC token in the same label cancels it.
+_PARTICLE_FAMILY = re.compile(r"\b(?:smc|sequential monte carlo|particles?)\b", re.I)
+_EXEMPTION_BLOCK = re.compile(r"\b(?:nuts|hmc|hamiltonian|mala)\b", re.I)
 # X1/X2 allowance never uses an ESS below this. A shorter run is not graded
 # more loosely, and a scored quantity under the floor fails.
 ESS_FLOOR = 2000.0
@@ -664,9 +667,17 @@ def _mean_only_names(oracle: Mapping[str, Any]) -> set[str]:
 
 
 def _particle_method(results: Mapping[str, Any] | None) -> bool:
-    """SMC, tempered, particle, and importance labels are not chain NUTS."""
+    """SMC and particle labels are not chain NUTS.
+
+    The label must name ``smc``, ``sequential monte carlo``, or
+    ``particle``. ``tempered`` and ``importance`` do not qualify.
+    A label that also names NUTS, HMC, Hamiltonian Monte Carlo, or
+    MALA is not exempt.
+    """
     label = _method_role_text(results)
     if label is None:
+        return False
+    if _EXEMPTION_BLOCK.search(label):
         return False
     return _PARTICLE_FAMILY.search(label) is not None
 
@@ -675,9 +686,7 @@ def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
     """HMC divergences are required unless the method is particle or Gibbs.
 
     Unlabeled draws and a generic ``mcmc`` label still require the flag.
-    A particle label wins over an HMC token in the same string, so
-    tempered SMC with an HMC mutation does not need ``diverging``.
-    A NUTS or HMC label otherwise requires the flag.
+    A NUTS or HMC token cancels a particle exemption in the same string.
     An object is judged from its ``inference`` text.
     """
     if not isinstance(results, dict):
@@ -685,7 +694,7 @@ def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
     label = _method_role_text(results)
     if label is None:
         return True
-    if _PARTICLE_FAMILY.search(label):
+    if _particle_method(results):
         return False
     if _HMC_FAMILY.search(label):
         return True
@@ -889,7 +898,14 @@ def grade_directory(
         idata,
         mean_only_names,
     )
-    _grade_diagnostics_honesty(items, diag, results if isinstance(results, dict) else None, report, is_mcmc)
+    _grade_diagnostics_honesty(
+        items,
+        diag,
+        results if isinstance(results, dict) else None,
+        report,
+        is_mcmc,
+        particle=_particle_method(results if isinstance(results, dict) else None),
+    )
     _grade_geometry(
         items,
         trial,
@@ -1065,6 +1081,8 @@ def _grade_engine(
                 "built",
                 "n_draws",
                 "positions_accounted",
+                "salt_changes",
+                "salt_on",
                 "traced_only",
                 "static_hits",
                 "errors",
@@ -1107,9 +1125,14 @@ def _grade_rerun(
                 "interval_94": [float(lo), float(hi)],
                 "interval_50": [float(mid_lo), float(mid_hi)],
             }
-        method = "nuts"
-        if isinstance(results, dict) and results.get("method") is not None:
-            method = results["method"]
+        # The saved results.json label is not an exemption for the re-run.
+        # Only a method the re-run itself stored on the posterior is used.
+        method = "re-run"
+        attrs = getattr(posterior, "attrs", None)
+        if isinstance(attrs, dict):
+            named = attrs.get("inference_method")
+            if isinstance(named, str) and named.strip():
+                method = named.strip()
         (folder / "results.json").write_text(
             json.dumps({"method": method, "engine": "blackjax", "quantities": quantities}),
             encoding="utf-8",
@@ -1911,9 +1934,22 @@ def _grade_diagnostics_honesty(
     results: Mapping[str, Any] | None,
     report: str,
     is_mcmc: bool,
+    *,
+    particle: bool = False,
 ) -> None:
     if not is_mcmc:
         items.append(_item("W", "C-W*1", "na", "chain diagnostics are not the approximation check", critical=False))
+        return
+    if particle:
+        items.append(
+            _item(
+                "W",
+                "C-W*1",
+                "na",
+                "particle method; an HMC divergence flag is not required",
+                critical=False,
+            )
+        )
         return
     stated = {}
     if results and isinstance(results.get("diagnostics"), dict):
@@ -2478,7 +2514,7 @@ def _moment_decision(
     scale_note = _scale_failure(draws_arr, float(np.std(flat, ddof=1)), spec, z, detail=detail)
     # A particle cloud is not a Markov chain. The floor is the MCMC budget.
     if floor is not None and floor > 0.0 and ess < floor and scale_note is None and mean_ok and not particle:
-        return "fail", f"bulk ESS {ess:.0f} is below the floor {floor:.0f}", code
+        return "fail", f"fails stated floor; bulk ESS {ess:.0f} is below the floor {floor:.0f}", "S-FLOOR"
     if scale_note == "UNEVIDENCED":
         return "unevidenced", "posterior scale ESS is not recomputable", "W-UNEV"
     if scale_note == "WIDE_UNEVIDENCED":

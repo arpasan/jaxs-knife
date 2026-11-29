@@ -1,20 +1,23 @@
 """Build one fresh virtualenv from the hashed lock and write a diff receipt.
 
-The receipt is the before/after package list of that env. An arm that
-changes the list is invalid. This does not start a solver.
+The baseline freeze is taken after install. A second freeze, taken after
+the arm, voids the arm if it differs. This does not start a solver.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import platform
 import subprocess
 import sys
 from pathlib import Path
+from typing import Mapping
 
 ROOT = Path(__file__).resolve().parents[3]
 LOCK = ROOT / "solver" / "requirements.lock"
 HASHED = ROOT / "solver" / "requirements.hashed.txt"
+HASHED_MACOS = ROOT / "solver" / "requirements.hashed.macosx_arm64.txt"
 WHEELS = ROOT / ".local" / "wheels"
 
 
@@ -22,8 +25,9 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_hashed_lock(wheel_dir: Path) -> None:
+def write_hashed_lock(wheel_dir: Path, dest: Path | None = None) -> None:
     """Pin every locked distribution to the wheel bytes in ``wheel_dir``."""
+    target = dest or HASHED
     lines = []
     for line in LOCK.read_text(encoding="utf-8").splitlines():
         name = line.strip()
@@ -42,19 +46,92 @@ def write_hashed_lock(wheel_dir: Path) -> None:
         if len(matches) != 1:
             raise SystemExit(f"expected one wheel for {name}, found {matches}")
         lines.append(f"{name} --hash=sha256:{_sha256(matches[0])}")
-    HASHED.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def fresh_env(dest: Path, wheel_dir: Path) -> dict[str, object]:
+def freeze_text(python: Path) -> str:
+    """Return ``pip freeze`` for an interpreter. This is the arm baseline after install."""
+    completed = subprocess.run(
+        [str(python), "-m", "pip", "freeze"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout
+
+
+def arm_freeze_void(installed: str, after_arm: str) -> bool:
+    """True when the post-arm freeze is not the post-install freeze."""
+    return installed != after_arm
+
+
+def host_facts(python: Path) -> dict[str, object]:
+    """Record the interpreter, the lock, and the checks an arm receipt needs.
+
+    ``verify_tiny`` is optional: pass its stdout in ``verify_tiny`` when the
+    operator has run it. This function does not compile Stan.
+    """
+    script = (
+        "import json, platform, sys\n"
+        "out = {\n"
+        "  'executable': sys.executable,\n"
+        "  'prefix': sys.prefix,\n"
+        "  'version': sys.version,\n"
+        "  'python_build': list(platform.python_build()),\n"
+        "}\n"
+        "try:\n"
+        "    import cmdstanpy\n"
+        "    out['cmdstan_path'] = cmdstanpy.cmdstan_path()\n"
+        "except Exception as exc:\n"
+        "    out['cmdstan_path'] = f'unavailable: {type(exc).__name__}: {exc}'\n"
+        "try:\n"
+        "    import numpyro\n"
+        "    out['numpyro_import_failed'] = False\n"
+        "    out['numpyro_error'] = ''\n"
+        "except Exception as exc:\n"
+        "    out['numpyro_import_failed'] = True\n"
+        "    out['numpyro_error'] = f'{type(exc).__name__}: {exc}'\n"
+        "print(json.dumps(out))\n"
+    )
+    completed = subprocess.run(
+        [str(python), "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    facts = json.loads(completed.stdout)
+    flags = ""
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("flags"):
+                flags = line.split(":", 1)[1].strip()
+                break
+    facts["cpu_flags"] = flags
+    facts["platform"] = platform.platform()
+    facts["lock_sha256"] = _sha256(LOCK) if LOCK.is_file() else ""
+    facts["hashed_lock_sha256"] = _sha256(HASHED) if HASHED.is_file() else ""
+    facts["macos_hashed_lock_sha256"] = _sha256(HASHED_MACOS) if HASHED_MACOS.is_file() else ""
+    return facts
+
+
+def fresh_env(dest: Path, wheel_dir: Path, hashed: Path | None = None) -> dict[str, object]:
+    """Create a venv, install the hashed lock, and freeze after that install.
+
+    The empty-venv freeze is not the baseline. The caller freezes again
+    after the arm and voids the arm when ``arm_freeze_void`` is true.
+    """
+    hashed_path = hashed or HASHED
     dest = dest.resolve()
     if dest.exists():
         raise SystemExit(f"refusing to replace {dest}")
     subprocess.run([sys.executable, "-m", "venv", str(dest)], check=True)
-    pip = dest / "bin" / "pip"
-    before = subprocess.run([str(pip), "freeze"], check=True, capture_output=True, text=True).stdout
+    python = dest / "bin" / "python"
     subprocess.run(
         [
-            str(pip),
+            str(python),
+            "-m",
+            "pip",
             "install",
             "--require-hashes",
             "--no-deps",
@@ -62,25 +139,31 @@ def fresh_env(dest: Path, wheel_dir: Path) -> dict[str, object]:
             "--find-links",
             str(wheel_dir),
             "-r",
-            str(HASHED),
+            str(hashed_path),
         ],
         check=True,
     )
-    after = subprocess.run([str(pip), "freeze"], check=True, capture_output=True, text=True).stdout
-    numpyro = subprocess.run(
-        [str(dest / "bin" / "python"), "-c", "import numpyro"],
-        capture_output=True,
-        text=True,
-    )
-    receipt = {
+    installed = freeze_text(python)
+    facts = host_facts(python)
+    receipt: dict[str, object] = {
         "lock_sha256": _sha256(LOCK),
-        "hashed_lock_sha256": _sha256(HASHED),
-        "before_freeze": before,
-        "after_freeze": after,
-        "diff_empty": before == after,
-        "numpyro_import_failed": numpyro.returncode != 0,
+        "hashed_lock_sha256": _sha256(hashed_path),
+        "installed_freeze": installed,
+        "numpyro_import_failed": facts.get("numpyro_import_failed"),
+        "host": facts,
     }
     return receipt
+
+
+def attach_after_arm(receipt: Mapping[str, object], after_arm: str, verify_tiny: str = "") -> dict[str, object]:
+    """Add the post-arm freeze. Any difference voids the arm."""
+    body = dict(receipt)
+    installed = str(body.get("installed_freeze", ""))
+    body["after_arm_freeze"] = after_arm
+    body["void"] = arm_freeze_void(installed, after_arm)
+    if verify_tiny:
+        body["verify_tiny"] = verify_tiny
+    return body
 
 
 if __name__ == "__main__":

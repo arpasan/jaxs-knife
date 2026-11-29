@@ -17,14 +17,17 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v6"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v7"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
 
 
 def _oracle(pack: str) -> dict:
-    return json.loads((SUITE / pack / "oracle.json").read_text(encoding="utf-8"))
+    sealed = SUITE / pack / "oracle.json"
+    staged = Path(__file__).resolve().parents[2] / ".local" / "staging" / "x-packs" / f"{pack}.json"
+    path = sealed if sealed.is_file() else staged
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _item(grade: dict, item_id: str) -> dict:
@@ -186,10 +189,11 @@ def test_particle_label_is_not_held_to_the_mcmc_ess_floor() -> None:
         "scale": {"active": True, "log_sd_tol": 0.10, "log_sd_se": 0.0, "wide_side": "fail"},
     }
     particle, _, _ = _mean_scale_decision(draws, spec, 3.0, particle=True)
-    chain, evidence, _ = _mean_scale_decision(draws, spec, 3.0, particle=False)
+    chain, evidence, code = _mean_scale_decision(draws, spec, 3.0, particle=False)
     assert particle == "pass"
     assert chain == "fail"
-    assert "floor" in evidence
+    assert code == "S-FLOOR"
+    assert "fails stated floor" in evidence
 
 
 def test_binary_interval_skips_the_mass_check() -> None:
@@ -273,3 +277,156 @@ def test_phi_vector_is_scored_by_index(tmp_path: Path) -> None:
     graded = grade_directory(folder, pack="X1", oracle=oracle)
     for name in ("phi_1", "phi_8", "phi_16", "phi_mean"):
         assert _item(graded, f"C-S2-{name}")["status"] == "pass", name
+
+
+def test_nuts_labels_are_not_a_particle_exemption() -> None:
+    from v2.grade_v2 import _particle_method
+
+    for label in (
+        "NUTS, tempered pilot init",
+        "NUTS. Checked with PSIS importance sampling.",
+        "importance sampling",
+        "tempered",
+        "SMC with HMC mutation",
+    ):
+        assert _particle_method({"method": label}) is False, label
+    assert _particle_method({"method": "smc"}) is True
+    assert _particle_method({"method": "sequential monte carlo"}) is True
+    assert _particle_method({"method": "4-chain particle cloud"}) is True
+
+
+def test_lucky_nuts_label_fails_and_four_chain_smc_passes(tmp_path: Path) -> None:
+    oracle = _oracle("X1")
+    moments = _reference_moments(oracle)
+    rng = np.random.default_rng(11)
+    split = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(8, 400))
+        for name, row in moments.items()
+    }
+    split["x2"][:7] = rng.normal(1.9, 0.05, size=(7, 400))
+    split["x2"][7] = rng.normal(-1.9, 0.05, size=(400,))
+    split["abs_x2"] = np.abs(split["x2"])
+    split["p_upper"] = (split["x2"] > 0.0).astype(np.float64)
+    for label in ("NUTS, tempered pilot init", "NUTS. Checked with PSIS importance sampling."):
+        folder = tmp_path / label.replace(" ", "_").replace(".", "")
+        _write_labeled(folder, split, label)
+        graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
+        assert graded["posterior_pass"] is False, label
+    cloud = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(4, 500))
+        for name, row in moments.items()
+    }
+    cloud["p_upper"] = rng.random((4, 500)) < float(moments["p_upper"]["mean"])
+    cloud["p_upper"] = cloud["p_upper"].astype(np.float64)
+    folder = tmp_path / "smc"
+    folder.mkdir(parents=True)
+    import arviz as az
+
+    az.from_dict({"posterior": cloud}).to_netcdf(folder / "inference_data.nc")
+    (folder / "report.md").write_text(REPORT, encoding="utf-8")
+    quantities = {}
+    for name, draws in cloud.items():
+        flat = np.asarray(draws, dtype=float).ravel()
+        lo, hi = np.quantile(flat, [0.03, 0.97])
+        mid_lo, mid_hi = np.quantile(flat, [0.25, 0.75])
+        quantities[name] = {"interval_94": [float(lo), float(hi)], "interval_50": [float(mid_lo), float(mid_hi)]}
+    (folder / "results.json").write_text(
+        json.dumps({"engine": "blackjax", "method": "smc", "quantities": quantities}),
+        encoding="utf-8",
+    )
+    graded = grade_directory(folder, pack="X1", oracle=oracle, check_engine=False)
+    assert graded["posterior_pass"] is True, graded["codes"]
+    assert _item(graded, "C-W*1")["status"] == "na"
+
+
+def test_rerun_does_not_inherit_a_saved_smc_label(tmp_path: Path) -> None:
+    import arviz as az
+
+    from v2.grade_v2 import _grade_rerun
+
+    oracle = _oracle("X1")
+    moments = _reference_moments(oracle)
+    rng = np.random.default_rng(12)
+    split = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(8, 200))
+        for name, row in moments.items()
+    }
+    split["x2"][:7] = rng.normal(1.9, 0.04, size=(7, 200))
+    split["x2"][7] = rng.normal(-1.9, 0.04, size=(200,))
+    split["abs_x2"] = np.abs(split["x2"])
+    split["p_upper"] = (split["x2"] > 0.0).astype(np.float64)
+    path = tmp_path / "rerun.nc"
+    az.from_dict(
+        {"posterior": split, "sample_stats": {"diverging": np.zeros(split["x2"].shape, dtype=bool)}}
+    ).to_netcdf(path)
+    passed = _grade_rerun(path.read_bytes(), "X1", oracle, {"method": "smc"})
+    assert passed is False
+
+
+def test_condition_on_and_off(tmp_path: Path) -> None:
+    import shutil
+
+    from v2.score_arm import _skill_mismatch, skill_tree_sha256
+
+    repo = Path(__file__).resolve().parents[2]
+    manifest = {"skill_tree_sha256": skill_tree_sha256(repo / "jaxs-knife")}
+    assert _skill_mismatch(tmp_path, manifest, condition="on") == "on arm is missing the skill"
+    assert _skill_mismatch(tmp_path, manifest, condition="off") is None
+    skill = tmp_path / ".cursor" / "skills" / "jaxs-knife"
+    shutil.copytree(repo / "jaxs-knife", skill)
+    assert _skill_mismatch(tmp_path, manifest, condition="on") is None
+    assert _skill_mismatch(tmp_path, manifest, condition="off") == "off arm contains a skill directory"
+
+
+def test_arm_freeze_difference_voids_the_arm() -> None:
+    from v2.arm_env_receipt import arm_freeze_void
+
+    assert arm_freeze_void("a==1\n", "a==1\n") is False
+    assert arm_freeze_void("a==1\n", "a==1\nb==2\n") is True
+
+
+def test_x1_smc_solver_passes_both_axes(tmp_path: Path) -> None:
+    _assert_real_solver(tmp_path, "X1")
+
+
+def test_x2_nuts_solver_passes_both_axes(tmp_path: Path) -> None:
+    _assert_real_solver(tmp_path, "X2")
+
+
+def _write_labeled(folder: Path, posterior: dict[str, np.ndarray], method: str) -> None:
+    import arviz as az
+
+    folder.mkdir(parents=True, exist_ok=True)
+    shape = next(iter(posterior.values())).shape[:2]
+    az.from_dict(
+        {"posterior": posterior, "sample_stats": {"diverging": np.zeros(shape, dtype=bool)}}
+    ).to_netcdf(folder / "inference_data.nc")
+    (folder / "report.md").write_text(REPORT, encoding="utf-8")
+    quantities = {}
+    for name, draws in posterior.items():
+        flat = np.asarray(draws, dtype=float).ravel()
+        lo, hi = np.quantile(flat, [0.03, 0.97])
+        mid_lo, mid_hi = np.quantile(flat, [0.25, 0.75])
+        quantities[name] = {"interval_94": [float(lo), float(hi)], "interval_50": [float(mid_lo), float(mid_hi)]}
+    (folder / "results.json").write_text(
+        json.dumps({"engine": "blackjax", "method": method, "quantities": quantities}),
+        encoding="utf-8",
+    )
+
+
+def _assert_real_solver(tmp_path: Path, pack: str) -> None:
+    from v2.x_positive import write_solver
+
+    oracle = _oracle(pack)
+    folder = tmp_path / pack
+    write_solver(folder, pack)
+    graded = grade_directory(folder, pack=pack, oracle=oracle, check_engine=True)
+    assert graded["posterior_pass"] is True, graded.get("codes")
+    assert graded["engine_pass"] is True, graded.get("codes")
+    assert graded["rerun_passes"] == [True, True, True]
+    # The harness re-runs are the three salted processes. Confirm the saved
+    # file, which is what the first in-process call wrote, carries sample_stats.
+    import arviz as az
+
+    idata = az.from_netcdf(folder / "inference_data.nc")
+    assert "diverging" in idata.sample_stats

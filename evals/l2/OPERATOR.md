@@ -18,7 +18,10 @@ the CO before any arm starts.
    skill for every arm, on and off. The solver image
    already has Python, cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
    blackjax, numpy, scipy, arviz, and h5netcdf, from
-   `solver/requirements.lock`. NumPyro is not in that lock. Verify
+   `solver/requirements.hashed.txt` (Apple Silicon:
+   `solver/requirements.hashed.macosx_arm64.txt`). `solver/install.sh`
+   installs that file with `--require-hashes --no-deps --no-index`.
+   NumPyro is not in that lock. Verify
    those imports, and that `import numpyro` fails, before launch.
    A solver that installs them is not a valid arm.
 2. Cursor User Rules are account-wide. Cloud agents have no per-launch
@@ -80,7 +83,11 @@ the reported 94% interval.
    tree. New chat. Paste the prompt for that tree.
 4. Score each arm from the repository root, with no `PYTHONPATH` set:
 
-   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v6 --manifest-sha256 <published digest>`
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v7 --manifest-sha256 <published digest> --condition on`
+
+   Use `--condition off` for an off arm. `on` requires the skill at the
+   sealed `skill_tree_sha256`. `off` requires no `.cursor/skills`.
+   Anything else is unresolved for that pack.
 
    The command refuses to grade when that digest is not the manifest
    file's sha256. It also refuses a seal whose `run_ready` is false.
@@ -88,9 +95,13 @@ the reported 94% interval.
    `--allow-not-run-ready`. A launch does not. No `PYTHONPATH` is
    set; the driver loads only modules whose bytes match
    `public_hashes`. Do not grade by asking a chat to judge the
-   reports. Each arm gets a new virtualenv built from
-   `solver/requirements.lock` with hash checking. Record `pip freeze`
-   before the arm and after it. A diff invalidates the arm.
+   reports. Each arm gets a new virtualenv from `solver/install.sh`.
+   Freeze after the install and again after the arm. Any difference
+   voids the arm. The receipt records the Python executable,
+   `sys.prefix`, `sys.version`, the Python build, CPU flags, the
+   CmdStan path, a failed `import numpyro`, the lock sha256, and the
+   `solver/verify_tiny.py` output. The Dockerfile is documentation.
+   It was not built and it is not the run path.
 5. Paste User Rules back from the file you copied them out of.
 6. Reopen the jaxs-knife clone and restore the remaining host skills,
    check the grade, and write the public tables.

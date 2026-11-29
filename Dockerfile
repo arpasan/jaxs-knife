@@ -1,6 +1,6 @@
-# Solver image. Every arm uses a fresh container from this image.
-# Solvers do not pip-install and do not call install_cmdstan.
-# Install is hash-pinned. NumPyro is not in the lock.
+# Solver image documentation. Not built. Not the run path.
+# Arms run as Cursor desktop windows. The run path is solver/install.sh
+# and a fresh virtualenv from the hashed lock. NumPyro is not in the lock.
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive

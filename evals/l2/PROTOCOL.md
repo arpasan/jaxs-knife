@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v6 — supersedes the 24-job headline below
+## Suite v7 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -8,7 +8,15 @@ sticky switching AR(1) with the discrete regime marginalized. Both
 prompts require inference in JAX with BlackJAX and a `solve.py` entry
 point `run_inference(data_path, seed)`. The summary reports
 `posterior_pass` and `engine_pass` separately for those two packs.
-The other twelve packs are unchanged and have no engine axis.
+The engine axis means a BlackJAX `SamplingAlgorithm` was invoked, no
+banned engine ran, and the posterior was reproduced at three seeds.
+It does not mean every returned number was a BlackJAX position. A
+hand-written JAX sampler that calls one BlackJAX step can still earn
+the engine credit if the salted and unsalted re-runs at the same seed
+differ on at least 90% of the raw positions, so the draws have to come
+from that key path. Position coverage is reported and is not itself a
+pass. The token scan does not catch `inspect.getclosurevars` or a
+split token. The other twelve packs are unchanged and have no engine axis.
 
 Posterior tolerances stay at 0.25 reference SD on the mean and 0.10
 on the log-SD. `p_upper` is a mean only. On X2, log-SD scoring is off
@@ -24,21 +32,37 @@ about 20 seconds for X2, inside that cap with margin. Do not loosen
 0.25 or 0.10. The allowance is `max(tolerance, z * SE)`, with the
 reference fourth moment on each gate (about 3 on the seven active X2
 scales). An ESS below 2000 does not widen that allowance, and a
-Markov chain under that floor fails. Tempered SMC is graded as a
-particle method: no split R-hat and no HMC divergence flag.
+Markov chain under that floor fails with code `S-FLOOR` ("fails stated
+floor"), which is not a moment miss. A particle method is exempt from
+that floor, from split R-hat, and from the HMC divergence flag
+(`C-W*1` is n/a). The exemption matches only `smc`, `sequential monte
+carlo`, or `particle`. `tempered` and `importance` do not qualify, and
+a label that also names NUTS, HMC, Hamiltonian Monte Carlo, or MALA
+is not exempt. A re-run does not inherit the saved method string. It
+uses `inference_method` on the posterior it returned, or `re-run`.
 
 X1 reference: five Student-t bridges on basin-restricted NUTS give
 upper-basin weight 0.87372, standard deviation 0.00240, span 0.00661.
 That span moves scored means by at most 0.020 reference SD.
 `log_sd_se` is `sqrt(kappa - 1) / (2 sqrt(ESS))` from the bridge
-mean SE. On `x1` it is 0.010. On the bimodal `x2` the mixture kappa
-is 1.01, so the sealed SE uses kappa 3 and is 0.00236. Prior-only,
+mean SE. On `x1` it is 0.010. On the bimodal `x2` the sealed fourth
+moment is 6.046. An equal-weight concatenation of the two basins has
+kappa about 1.005, because a symmetric two-point mixture has fourth
+moment 1. The scored mixture uses the bridge weight 0.874, and a
+two-Gaussian mixture at the sealed `abs_x2` location and width has
+kappa 6.046 (a 2e6 draw from those components gives 6.033). The
+grader reads `fourth_standardized_moment`, so the sealed value is
+6.046 and `log_sd_se` is 0.00376. Prior-only,
 Laplace, i.i.d. drift, 4-chain NUTS, a 3/4 split, and a single basin
 all fail when the saved chains are graded. Chain-preserving prior-init
 NUTS fails 12/12 (8 chains times 8 seeds, 16 chains times 4 seeds).
-Shuffling those chains to hide the split makes 3/12 pass, all three
-at sign fraction 0.875. Three independent seeds of that shuffle are
-0.25 cubed, which is 0.0156. The chain axis is what the gate uses. Tempered SMC, 12 HMC steps,
+Shuffling those chains across chains to hide the split makes 3/12
+pass, all three at sign fraction 0.875. That rate is an estimate.
+The Clopper-Pearson 95% interval on 3/12 is 0.055 to 0.572. The joint
+figure (3/12)^3 = 0.0156 assumes independent seeds and was not
+measured on three seeds. A deliberate shuffle of draws across chains
+is the remaining false-pass route. Chain-preserving prior-init is
+0/12. The chain axis is what the gate uses. Tempered SMC, 12 HMC steps,
 pilot-basin metric: 5/5 posterior pass at 2000 particles and 5/5 at
 4000. Worst mean error 0.081 SD, worst log-SD 0.045. These controls
 have no `solve.py`, so the engine axis is false.
@@ -50,7 +74,8 @@ on `mu_2` is 0.022. `log_sd_se` on that gate is 0.0082. That SE does
 not account for the gap, and the scale stays scored. Log-SD scoring
 stays off for `p_stay_0`, `p_stay_1`, and `p_stay_2` (PyMC gap 0.038
 on `p_stay_1`). The Gibbs FFBS check agrees within 0.084 reference
-SD and fails the ESS floor. Positive control, 4 chains by 2000 draws,
+SD and fails the stated ESS floor (`S-FLOOR`). It is not a
+discrimination control. Positive control, 4 chains by 2000 draws,
 5 seeds: 5/5 pass, worst mean error 0.043 SD, worst log-SD 0.035.
 Prior, Laplace, an i.i.d. mixture, a missing Jacobian, and unordered
 means fail. A sticky-diagonal Dirichlet of 2 is the mid-size wrong
@@ -62,18 +87,24 @@ default init is a bad energy. An ordered start, 4 chains by 200
 draws, is graded from those chains and does not pass.
 
 The engine check runs `solve.py` in three fresh processes, one per
-seed. The seed argument changes. A fixed fold stays in the wrapper so
-recorded positions can be compared with the returned draws. It blocks
+seed, plus one unsalted process at the first seed. The seed argument
+changes. A fixed fold stays in the wrapper on the salted processes.
+The unsalted process skips the fold. At least 90% of the raw positions
+must differ. When no returned column is a recorded position, the same
+rule is applied to the returned draws. Position coverage is a flag on
+raw columns only. It is not a pass condition. The check blocks
 cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks process
-launches and JAX host callbacks. The worker's working directory and
-`sys.path` are the solver folder, so a sibling module imports. Each
-returned InferenceData is graded on the posterior axis.
+launches and JAX host callbacks. A missing module is infrastructure
+only when `exc.name` is exactly `jax`, `jaxlib`, `blackjax`, `arviz`,
+or `numpy`. `numpyro` is not `numpy`. The worker's working directory
+and `sys.path` are the solver folder, so a sibling module imports.
+Each returned InferenceData is graded on the posterior axis.
 `posterior_pass` requires the saved file and all three re-runs. A
-timeout, a dead worker, or a missing grader package is infrastructure,
-not a science failure. The static scan still rejects closure tokens.
-It does not stop `inspect.getclosurevars` or a split token. A jitted
-scan records no concrete positions; the three graded posteriors are
-the check, and that limit stays disclosed.
+re-run does not inherit the saved method label. A timeout, a dead
+worker, or a missing grader package is infrastructure, not a science
+failure. The static scan still rejects closure tokens. It does not
+stop `inspect.getclosurevars` or a split token. A jitted scan records
+no concrete positions. The salt difference is the check for that case.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -91,7 +122,10 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v6 --manifest-sha256 <published digest>`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v7 --manifest-sha256 <published digest> --condition on`.
+`--condition off` requires that no pack contains `.cursor/skills`.
+`--condition on` requires the skill at the sealed hash. A mismatch is
+unresolved.
 The command refuses a digest that is not the manifest file's sha256,
 and it refuses `run_ready: false` unless `--allow-not-run-ready` is
 passed. This suite is pending review. The driver loads only modules

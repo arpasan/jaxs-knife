@@ -61,6 +61,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_vmapped_chains_pass(tmp_path: Path) -> None:
@@ -90,6 +91,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_tempered_smc_passes(tmp_path: Path) -> None:
@@ -130,6 +132,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_elliptical_slice_passes(tmp_path: Path) -> None:
@@ -154,6 +157,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_mclmc_passes(tmp_path: Path) -> None:
@@ -178,6 +182,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_build_kernel_style_passes(tmp_path: Path) -> None:
@@ -207,6 +212,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(tmp_path, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_numpy_sampler_fails(tmp_path: Path) -> None:
@@ -268,6 +274,7 @@ def run_inference(data_path, seed):
     report = _check(tmp_path, source)
     assert report["engine_pass"] is False
     assert report["positions_accounted"] is False
+    assert report["salt_changes"] is False
 
 
 def test_subprocess_fails(tmp_path: Path) -> None:
@@ -328,6 +335,7 @@ def run_inference(data_path, seed):
 '''
     report = _check(folder, source)
     assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True, report
 
 
 def test_system_exit_is_an_engine_error_not_a_stale_pass(tmp_path: Path) -> None:
@@ -366,3 +374,45 @@ def run_inference(data_path, seed):
     report = _check(tmp_path / "again", source)
     assert report["engine_pass"] is False
     assert report["static_hits"]
+
+
+def test_eager_step_loop_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(16):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    draws = np.stack(rows)[None, ...]
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True
+    assert report["traced_only"] is False
+
+
+def test_numpyro_is_not_a_missing_numpy(tmp_path: Path) -> None:
+    del tmp_path
+    from v2.engine_harness import _stack_missing
+
+    numpyro = ModuleNotFoundError("No module named 'numpyro'")
+    numpyro.name = "numpyro"
+    assert _stack_missing(numpyro) is False
+    numpy = ModuleNotFoundError("No module named 'numpy'")
+    numpy.name = "numpy"
+    assert _stack_missing(numpy) is True
+    bare = ModuleNotFoundError("No module named 'numpyro'")
+    assert _stack_missing(bare) is False

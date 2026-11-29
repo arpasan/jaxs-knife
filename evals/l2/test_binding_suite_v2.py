@@ -16,7 +16,9 @@ SUITE_V2 = REPO / ".local" / "cycle2-sealed-suite-v2"
 SUITE_V3 = REPO / ".local" / "cycle2-sealed-suite-v3"
 SUITE_V4 = REPO / ".local" / "cycle2-sealed-suite-v4"
 SUITE_V5 = REPO / ".local" / "cycle2-sealed-suite-v5"
-SUITE = REPO / ".local" / "cycle2-sealed-suite-v6"
+SUITE_V6 = REPO / ".local" / "cycle2-sealed-suite-v6"
+SUITE = REPO / ".local" / "cycle2-sealed-suite-v7"
+SUITE_V6_MANIFEST = "5ae0f8954fbcff699aad97a67f6d03718701ef4b9bee644441d09ac3892ae11f"
 SUITE_V5_MANIFEST = "df25e3b74395366207cfac84d4121bd1bc0c053c9a51d683503b29f56f8e2294"
 MAINTENANCE = REPO / ".local" / "cycle2-sealed-maintenance"
 HISTORICAL = REPO / ".local" / "cycle2-sealed-084ab6cc"
@@ -72,14 +74,31 @@ def test_suite_v5_stays_the_superseded_seal() -> None:
     assert binding["ok"] is False
 
 
-def test_suite_v6_binds_the_current_checkout() -> None:
-    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    assert digest not in {SUITE_V2_MANIFEST, SUITE_V3_MANIFEST, SUITE_V4_MANIFEST, SUITE_V5_MANIFEST}
-    assert digest.encode() not in raw
+def test_suite_v6_stays_the_superseded_seal() -> None:
+    raw = (SUITE_V6 / "FREEZE_MANIFEST.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SUITE_V6_MANIFEST
+    assert SUITE_V6_MANIFEST.encode() not in raw
     manifest = json.loads(raw)
     assert manifest["suite_revision"] == "v6-2026-11-29"
     assert manifest["supersedes"] == SUITE_V5_MANIFEST
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V6)
+    assert binding["ok"] is False
+
+
+def test_suite_v7_binds_the_current_checkout() -> None:
+    raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest not in {
+        SUITE_V2_MANIFEST,
+        SUITE_V3_MANIFEST,
+        SUITE_V4_MANIFEST,
+        SUITE_V5_MANIFEST,
+        SUITE_V6_MANIFEST,
+    }
+    assert digest.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v7-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V6_MANIFEST
     assert manifest["status"] == "pending-review"
     assert manifest["run_ready"] is False
     assert manifest["solvers_launched"] is False
@@ -104,6 +123,13 @@ def test_suite_v6_binds_the_current_checkout() -> None:
     from v2.score_arm import skill_tree_sha256
 
     assert manifest["skill_tree_sha256"] == skill_tree_sha256(REPO / "jaxs-knife")
+    receipt = json.loads((SUITE / "dry-receipt.json").read_text(encoding="utf-8"))
+    assert set(receipt["arms"]["on-grok"]["packs"]) >= {"X1", "X2"}
+    assert receipt["off_has_no_skill"] is True
+    assert receipt["skill_tree_sha256"] == manifest["skill_tree_sha256"]
+    assert receipt["tip"] == manifest["code_commit"]
+    x1 = json.loads((SUITE / "X1" / "oracle.json").read_text(encoding="utf-8"))
+    assert x1["gates"]["x2"]["fourth_standardized_moment"] > 5.0
     binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE)
     assert binding["ok"] is True, binding["failures"]
     assert binding["failures"] == []

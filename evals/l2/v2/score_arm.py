@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v6"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v7"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",
@@ -144,6 +144,7 @@ def score_arm(
     logger: logging.Logger | None = None,
     expected_manifest_sha256: str | None = None,
     allow_not_run_ready: bool = True,
+    condition: str | None = None,
 ) -> dict[str, Any]:
     """Grade one pack folder per ``PACK_IDS`` entry under ``arm``.
 
@@ -232,7 +233,7 @@ def score_arm(
         if not trial.is_dir():
             grades[pack_id] = _closed(pack_id, "pack folder is absent")
             continue
-        skill_problem = _skill_mismatch(trial, payload)
+        skill_problem = _skill_mismatch(trial, payload, condition=condition)
         if skill_problem:
             grades[pack_id] = _closed(pack_id, skill_problem)
             continue
@@ -262,15 +263,40 @@ def _loaded_isolation(code_root: Path | None) -> str | None:
     return None
 
 
-def _skill_mismatch(trial: Path, manifest: Mapping[str, Any]) -> str | None:
+def _skill_mismatch(
+    trial: Path,
+    manifest: Mapping[str, Any],
+    *,
+    condition: str | None = None,
+) -> str | None:
+    """Check the arm condition against the sealed skill tree.
+
+    ``on`` requires ``.cursor/skills/jaxs-knife`` at ``skill_tree_sha256``.
+    ``off`` requires no ``.cursor/skills`` directory. A mismatch is
+    unresolved, not a science fail. ``None`` keeps the older check,
+    which only inspects a skill directory that is already present.
+    """
+    skill = trial / ".cursor" / "skills" / "jaxs-knife"
+    skills_root = trial / ".cursor" / "skills"
+    if condition == "off":
+        if skills_root.exists():
+            return "off arm contains a skill directory"
+        return None
+    if condition == "on":
+        expected = manifest.get("skill_tree_sha256")
+        if not isinstance(expected, str) or not expected:
+            return "sealed manifest has no skill_tree_sha256"
+        if not skill.is_dir():
+            return "on arm is missing the skill"
+        if skill_tree_sha256(skill) != expected:
+            return "on-arm skill tree does not match the sealed skill hash"
+        return None
     expected = manifest.get("skill_tree_sha256")
     if not isinstance(expected, str) or not expected:
         return None
-    skill = trial / ".cursor" / "skills" / "jaxs-knife"
     if not skill.is_dir():
         return None
-    actual = skill_tree_sha256(skill)
-    if actual != expected:
+    if skill_tree_sha256(skill) != expected:
         return "on-arm skill tree does not match the sealed skill hash"
     return None
 
@@ -542,6 +568,7 @@ if __name__ == "__main__":
     parser.add_argument("--code-root", type=Path, default=None)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--allow-not-run-ready", action="store_true")
+    parser.add_argument("--condition", choices=("on", "off"), required=True)
     args = parser.parse_args()
     print(json.dumps(
         score_arm(
@@ -550,6 +577,7 @@ if __name__ == "__main__":
             code_root=args.code_root,
             expected_manifest_sha256=args.manifest_sha256,
             allow_not_run_ready=bool(args.allow_not_run_ready),
+            condition=args.condition,
         ),
         indent=2,
     ))

@@ -67,6 +67,10 @@ def prepare_arms(dest: Path | None = None) -> dict[str, Any]:
     hashes = set(skill_hashes.values())
     receipt["on_skill_sha256"] = sorted(hashes)
     receipt["skill_hashes_match"] = len(hashes) == 1
+    from v2.score_arm import skill_tree_sha256
+
+    receipt["skill_tree_sha256"] = skill_tree_sha256(L2.parents[1] / "jaxs-knife")
+    receipt["pack_count"] = len(PACK_IDS)
     receipt["off_skill_count"] = sum(
         1 for arm in ARMS if arm not in ON_ARMS for _ in (root / arm).rglob("SKILL.md")
     )

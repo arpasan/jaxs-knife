@@ -7,17 +7,20 @@ step key and, when the step returns a concrete array, records that position.
 
 Three processes call ``run_inference`` with three different seeds. The seed
 argument itself changes. A scanned chain is one Python entry into the step.
-The pass rule is that the constructor ran, the step ran, each posterior has
-at least eight draws, the three seeds do not return the same draws, and any
-concrete recorded positions account for the returned values. Eight is the
-draw floor, not a count of Python calls.
+The pass rule is that a BlackJAX ``SamplingAlgorithm`` was built, its step
+ran, no banned engine ran, each posterior has at least eight draws, the
+three seeds do not return the same draws, and an unsalted re-run at the
+first seed changes at least 90% of the raw positions (or of the returned
+draws when no returned column is a recorded position). Eight is the draw
+floor, not a count of Python calls. Position coverage is a flag, not a
+pass condition.
 
 The static scan rejects source that touches closure cells or this module.
 It does not stop ``inspect.getclosurevars`` or a split token. A jitted
 ``lax.scan`` does not yield concrete positions to the wrapper, so a traced
-run is marked ``traced_only`` and the posterior gate on the three returned
-InferenceData objects is what ties the engine to the draws. That limit is
-disclosed, not closed by a longer token list.
+run is marked ``traced_only``. The salt difference is what ties those
+draws to the BlackJAX key. A hand-written sampler that calls one
+BlackJAX step and returns something else fails that difference.
 """
 
 from __future__ import annotations
@@ -90,18 +93,28 @@ def run_engine_check(
     scan_hits = static_scan(solve_py)
     work = Path(tempfile.mkdtemp(prefix="jk-engine-"))
     runs: list[dict[str, Any]] = []
+    unsalted: dict[str, Any] = {}
     try:
         for offset in SEED_OFFSETS:
             run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=work))
-            runs.append(_one_process(solve_py, data_path, int(seed) + int(offset), timeout_s, run_dir))
+            runs.append(
+                _one_process(solve_py, data_path, int(seed) + int(offset), timeout_s, run_dir, salt=FIXED_SALT)
+            )
+        # Same seed as the first process, with the fold skipped. fold_in(key, 0)
+        # is not the unsalted key, so this process passes no salt at all.
+        unsalted_dir = Path(tempfile.mkdtemp(prefix="unsalted-", dir=work))
+        unsalted = _one_process(solve_py, data_path, int(seed), timeout_s, unsalted_dir, salt=None)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     errors = [str(run.get("error")) for run in runs if run.get("error")]
-    infra = any(bool(run.get("infra")) for run in runs)
+    if unsalted.get("error"):
+        errors.append(str(unsalted.get("error")))
+    infra = any(bool(run.get("infra")) for run in runs) or bool(unsalted.get("infra"))
     draws = [run.get("draws") for run in runs]
     seeds_differ = _seeds_differ(draws)
     positions_accounted = all(bool(run.get("positions_accounted", False)) for run in runs) and bool(runs)
     traced_only = any(bool(run.get("traced_only")) for run in runs)
+    salt_changes, salt_on = _salt_changes(runs[0] if runs else {}, unsalted)
     n_draws = int(runs[0].get("n_draws") or 0) if runs else 0
     steps = int(runs[0].get("steps") or 0) if runs else 0
     built = int(runs[0].get("built") or 0) if runs else 0
@@ -113,12 +126,14 @@ def run_engine_check(
         and steps >= 1
         and n_draws >= MIN_DRAWS
         and seeds_differ
-        and positions_accounted
+        and salt_changes
     )
     return {
         "engine_pass": bool(passed),
         "seeds_differ": bool(seeds_differ),
         "positions_accounted": bool(positions_accounted),
+        "salt_changes": bool(salt_changes),
+        "salt_on": salt_on,
         "traced_only": bool(traced_only),
         "steps": steps,
         "built": built,
@@ -150,12 +165,14 @@ def _one_process(
     seed: int,
     timeout_s: float,
     out_dir: Path,
+    *,
+    salt: int | None,
 ) -> dict[str, Any]:
     payload = {
         "solve": str(solve_py.resolve()),
         "data": str(data_path.resolve()),
         "seed": int(seed),
-        "salt": int(FIXED_SALT),
+        "salt": None if salt is None else int(salt),
         "out": str(out_dir / "draws.npz"),
         "nc": str(out_dir / "inference_data.nc"),
         "meta": str(out_dir / "meta.json"),
@@ -188,12 +205,17 @@ def _one_process(
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("error"):
         return meta
-    draws = np.load(payload["out"])["draws"]
+    loaded = np.load(payload["out"])
+    draws = loaded["draws"]
+    raw = loaded["raw"] if "raw" in loaded.files else draws
     recorded_path = Path(payload["recorded"])
     recorded = np.load(recorded_path) if recorded_path.is_file() else np.array([], dtype=np.float64)
     meta["draws"] = draws
-    meta["positions_accounted"] = _positions_accounted(draws, recorded)
-    meta["traced_only"] = int(recorded.size) == 0
+    meta["raw"] = raw
+    # The worker's flag is coverage of raw position columns only. The old
+    # all-value 90% match stays available as a diagnostic and is not the pass.
+    meta["positions_accounted"] = bool(meta.get("positions_accounted"))
+    meta["traced_only"] = int(np.asarray(recorded).size) == 0
     nc_path = Path(payload["nc"])
     if nc_path.is_file():
         meta["nc_bytes"] = nc_path.read_bytes()
@@ -203,27 +225,52 @@ def _one_process(
     return meta
 
 
-def _positions_accounted(draws: np.ndarray, recorded: np.ndarray) -> bool:
-    """Concrete positions must cover the returned values. A traced scan cannot.
-
-    A jitted scan calls the Python wrapper once, on tracers, so nothing
-    concrete is recorded. That case is disclosed as ``traced_only`` and
-    passes this check. An eager step that is then discarded does record
-    values, and a posterior that is not those values fails.
-    """
+def _column_coverage(values: np.ndarray, recorded: np.ndarray) -> float:
+    """Share of a returned column that appears in the recorded position pool."""
+    values = np.asarray(values, dtype=np.float64).ravel()
+    values = values[np.isfinite(values)]
     recorded = np.asarray(recorded, dtype=np.float64).ravel()
     recorded = recorded[np.isfinite(recorded)]
-    if recorded.size == 0:
-        return True
-    flat = np.asarray(draws, dtype=np.float64).ravel()
-    flat = flat[np.isfinite(flat)]
-    if flat.size == 0:
-        return False
+    if values.size == 0 or recorded.size == 0:
+        return 0.0
     pool = np.unique(np.round(recorded, 5))
-    return bool(np.mean(np.isin(np.round(flat, 5), pool)) >= 0.9)
+    return float(np.mean(np.isin(np.round(values, 5), pool)))
 
 
-def _install_worker(salt: int, solve_dir: Path) -> dict[str, int]:
+def _salt_changes(salted: Mapping[str, Any], unsalted: Mapping[str, Any]) -> tuple[bool, str]:
+    """True when at least 90% of the compared elements move by more than 1e-6.
+
+    Prefer raw position columns. When the solver returns only transformed
+    quantities, those columns are not in the position pool, and the check
+    uses the returned draws instead.
+    """
+    left_raw = salted.get("raw")
+    right_raw = unsalted.get("raw")
+    if (
+        left_raw is not None
+        and right_raw is not None
+        and np.asarray(left_raw).size
+        and np.asarray(right_raw).size
+    ):
+        return _bulk_differs(left_raw, right_raw), "raw_positions"
+    return _bulk_differs(salted.get("draws"), unsalted.get("draws")), "returned_draws"
+
+
+def _bulk_differs(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return False
+    a = np.asarray(left, dtype=np.float64).ravel()
+    b = np.asarray(right, dtype=np.float64).ravel()
+    if a.shape != b.shape or a.size == 0:
+        return False
+    finite = np.isfinite(a) & np.isfinite(b)
+    if int(finite.sum()) == 0:
+        return False
+    differ = np.abs(a[finite] - b[finite]) > DRAW_ATOL
+    return bool(float(np.mean(differ)) >= 0.90)
+
+
+def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
     """Block foreign stacks and salt every BlackJAX sampling step."""
     # h5py's first import asks the platform for the processor through
     # subprocess. Do that before process launches are blocked.
@@ -301,7 +348,8 @@ def _install_worker(salt: int, solve_dir: Path) -> dict[str, int]:
 
         def salted(rng_key: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
             counts["steps"] += 1
-            rng_key = jax.random.fold_in(rng_key, jnp.uint32(salt & 0xFFFFFFFF))
+            if salt is not None:
+                rng_key = jax.random.fold_in(rng_key, jnp.uint32(int(salt) & 0xFFFFFFFF))
             out = step(rng_key, state, *args, **kwargs)
             _remember(out[0] if isinstance(out, tuple) and out else out)
             return out
@@ -317,10 +365,19 @@ def _install_worker(salt: int, solve_dir: Path) -> dict[str, int]:
 
 
 def _stack_missing(exc: BaseException) -> bool:
-    text = f"{type(exc).__name__}: {exc}"
+    """True only when the missing module's top-level name is the grader stack.
+
+    ``No module named 'numpyro'`` contains the letters of ``numpy``. Matching
+    the exception text would call that an infrastructure failure. The check
+    uses ``exc.name`` and an exact top-level match.
+    """
     if not isinstance(exc, (ImportError, ModuleNotFoundError)):
         return False
-    return any(name in text for name in _STACK)
+    name = getattr(exc, "name", None)
+    if not isinstance(name, str) or not name:
+        return False
+    root = name.split(".", 1)[0]
+    return root in _STACK
 
 
 def _worker_main(payload: Mapping[str, Any]) -> None:
@@ -330,7 +387,9 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
     if str(solve_dir) not in sys.path:
         sys.path.insert(0, str(solve_dir))
     try:
-        counts = _install_worker(int(payload["salt"]), solve_dir)
+        raw_salt = payload.get("salt")
+        salt = None if raw_salt is None else int(raw_salt)
+        counts = _install_worker(salt, solve_dir)
         spec = importlib.util.spec_from_file_location("solve_checked", str(payload["solve"]))
         if spec is None or spec.loader is None:
             raise RuntimeError("solve.py could not be loaded")
@@ -348,13 +407,35 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
             raise RuntimeError("posterior is empty")
         pieces = [np.asarray(posterior[name].values, dtype=np.float64).ravel() for name in names]
         draws = np.concatenate(pieces)
+        recorded_parts = counts["positions"]
+        recorded = np.concatenate(recorded_parts) if recorded_parts else np.array([], dtype=np.float64)
+        raw_pieces: list[np.ndarray] = []
+        coverages: list[float] = []
+        for values in pieces:
+            coverage = _column_coverage(values, recorded)
+            coverages.append(coverage)
+            # A traced scan records nothing. Every returned column is then
+            # the position the sampler produced, including after a transform
+            # that happened inside the scan.
+            if recorded.size == 0 or coverage >= 0.9:
+                raw_pieces.append(values)
+        raw = np.concatenate(raw_pieces) if raw_pieces else np.array([], dtype=np.float64)
         n_draws = int(posterior.sizes.get("draw", draws.size))
-        np.savez(str(payload["out"]), draws=draws)
-        recorded = counts["positions"]
-        if recorded:
-            np.save(str(payload["recorded"]), np.concatenate(recorded))
+        np.savez(str(payload["out"]), draws=draws, raw=raw)
+        if recorded.size:
+            np.save(str(payload["recorded"]), recorded)
         idata.to_netcdf(str(payload["nc"]))
-        meta = {"steps": counts["steps"], "built": counts["built"], "n_draws": n_draws, "error": "", "infra": False}
+        # Flag: at least one returned column is a raw position, or nothing
+        # concrete was recorded (a jitted scan). Derived columns do not vote.
+        positions_accounted = recorded.size == 0 or any(item >= 0.9 for item in coverages)
+        meta = {
+            "steps": counts["steps"],
+            "built": counts["built"],
+            "n_draws": n_draws,
+            "error": "",
+            "infra": False,
+            "positions_accounted": bool(positions_accounted),
+        }
     except BaseException as exc:  # noqa: BLE001 — SystemExit and ImportError must be reported
         meta = {
             "steps": 0,

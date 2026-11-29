@@ -2,25 +2,20 @@
 
 The child process blocks Stan, PyMC, PyTensor, Numba, and NumPyro, and it
 blocks process launches and JAX host callbacks. It wraps the
-``SamplingAlgorithm`` constructor. The wrapper folds a fixed salt into the
-step key and, when the step returns a concrete array, records that position.
+``SamplingAlgorithm`` constructor and ``build_kernel``. The wrapper folds a
+fixed salt into the step key. A harness-owned debug callback records the
+position in both eager and traced steps. Solvers cannot call that callback.
 
-Three processes call ``run_inference`` with three different seeds. The seed
-argument itself changes. A scanned chain is one Python entry into the step.
-The pass rule is that a BlackJAX ``SamplingAlgorithm`` was built, its step
-ran, no banned engine ran, each posterior has at least eight draws, the
-three seeds do not return the same draws, and an unsalted re-run at the
-first seed changes at least 90% of the raw positions (or of the returned
-draws when no returned column is a recorded position). Eight is the draw
-floor, not a count of Python calls. Position coverage is a flag, not a
-pass condition.
+Three salted processes use three seeds. Two unsalted processes repeat the
+first seed. The repeat must match at 1e-8 before any movement counts. Each
+scored continuous column must then move on at least 90% of its elements, and
+at least one of those columns must match a recorded BlackJAX position
+(identity, exp, tanh, or sigmoid). Discrete, constant, and extra columns
+are ignored. Movement of an unmatched array is not enough.
 
 The static scan rejects source that touches closure cells or this module.
-It does not stop ``inspect.getclosurevars`` or a split token. A jitted
-``lax.scan`` does not yield concrete positions to the wrapper, so a traced
-run is marked ``traced_only``. The salt difference is what ties those
-draws to the BlackJAX key. A hand-written sampler that calls one
-BlackJAX step and returns something else fails that difference.
+The salt is held on the worker's counter dict. Walking that closure can
+still reach it. The position match is what blocks a stolen-salt tick.
 """
 
 from __future__ import annotations
@@ -35,7 +30,7 @@ import tempfile
 import textwrap
 import traceback
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -52,6 +47,7 @@ SUSPICIOUS = (
 )
 MIN_DRAWS = 8
 DRAW_ATOL = 1e-6
+REPEAT_ATOL = 1e-8
 # Fixed fold. Independence of the three grades is the seed, not this salt.
 FIXED_SALT = 0x51A7
 SEED_OFFSETS = (0, 104729, 224737)
@@ -81,11 +77,12 @@ def run_engine_check(
     *,
     timeout_s: float = 900.0,
     salts: tuple[int, int] = (FIXED_SALT, FIXED_SALT),
+    scored: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Three fresh processes with three seeds. ``salts`` is ignored.
+    """Three salted seeds, plus two unsalted repeats of the first seed.
 
-    The second argument remains so older callers still import. The salt
-    inside the wrapper is ``FIXED_SALT`` on every run.
+    ``salts`` is ignored. ``scored`` names the columns that must move. When
+    it is omitted, every continuous column is scored.
     """
     del salts
     solve_py = Path(solve_py)
@@ -94,6 +91,7 @@ def run_engine_check(
     work = Path(tempfile.mkdtemp(prefix="jk-engine-"))
     runs: list[dict[str, Any]] = []
     unsalted: dict[str, Any] = {}
+    repeat: dict[str, Any] = {}
     try:
         for offset in SEED_OFFSETS:
             run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=work))
@@ -101,23 +99,37 @@ def run_engine_check(
                 _one_process(solve_py, data_path, int(seed) + int(offset), timeout_s, run_dir, salt=FIXED_SALT)
             )
         # Same seed as the first process, with the fold skipped. fold_in(key, 0)
-        # is not the unsalted key, so this process passes no salt at all.
+        # is not the unsalted key, so these processes pass no salt at all.
         unsalted_dir = Path(tempfile.mkdtemp(prefix="unsalted-", dir=work))
         unsalted = _one_process(solve_py, data_path, int(seed), timeout_s, unsalted_dir, salt=None)
+        repeat_dir = Path(tempfile.mkdtemp(prefix="repeat-", dir=work))
+        repeat = _one_process(solve_py, data_path, int(seed), timeout_s, repeat_dir, salt=None)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     errors = [str(run.get("error")) for run in runs if run.get("error")]
     if unsalted.get("error"):
         errors.append(str(unsalted.get("error")))
-    infra = any(bool(run.get("infra")) for run in runs) or bool(unsalted.get("infra"))
+    if repeat.get("error"):
+        errors.append(str(repeat.get("error")))
+    infra = (
+        any(bool(run.get("infra")) for run in runs)
+        or bool(unsalted.get("infra"))
+        or bool(repeat.get("infra"))
+    )
     draws = [run.get("draws") for run in runs]
     seeds_differ = _seeds_differ(draws)
-    positions_accounted = all(bool(run.get("positions_accounted", False)) for run in runs) and bool(runs)
     traced_only = any(bool(run.get("traced_only")) for run in runs)
-    salt_changes, salt_on = _salt_changes(runs[0] if runs else {}, unsalted)
-    n_draws = int(runs[0].get("n_draws") or 0) if runs else 0
-    steps = int(runs[0].get("steps") or 0) if runs else 0
-    built = int(runs[0].get("built") or 0) if runs else 0
+    first = runs[0] if runs else {}
+    deterministic = _columns_match(unsalted.get("columns"), repeat.get("columns"))
+    chosen = _continuous_names(first.get("columns"), scored)
+    salt_changes = bool(
+        deterministic and _each_moves(first.get("columns"), unsalted.get("columns"), chosen)
+    )
+    anchored = bool(_any_anchor(first.get("columns"), first.get("recorded"), chosen))
+    positions_accounted = anchored
+    n_draws = int(first.get("n_draws") or 0) if runs else 0
+    steps = int(first.get("steps") or 0) if runs else 0
+    built = int(first.get("built") or 0) if runs else 0
     passed = (
         not scan_hits
         and not errors
@@ -126,14 +138,18 @@ def run_engine_check(
         and steps >= 1
         and n_draws >= MIN_DRAWS
         and seeds_differ
+        and deterministic
         and salt_changes
+        and anchored
     )
     return {
         "engine_pass": bool(passed),
         "seeds_differ": bool(seeds_differ),
         "positions_accounted": bool(positions_accounted),
         "salt_changes": bool(salt_changes),
-        "salt_on": salt_on,
+        "salt_on": "scored_columns",
+        "anchored": bool(anchored),
+        "nondeterministic": not bool(deterministic),
         "traced_only": bool(traced_only),
         "steps": steps,
         "built": built,
@@ -208,12 +224,18 @@ def _one_process(
     loaded = np.load(payload["out"])
     draws = loaded["draws"]
     raw = loaded["raw"] if "raw" in loaded.files else draws
+    names = [str(name) for name in (meta.get("column_names") or [])]
+    columns: dict[str, np.ndarray] = {}
+    for index, name in enumerate(names):
+        key = f"c{index}"
+        if key in loaded.files:
+            columns[name] = np.asarray(loaded[key], dtype=np.float64)
     recorded_path = Path(payload["recorded"])
     recorded = np.load(recorded_path) if recorded_path.is_file() else np.array([], dtype=np.float64)
     meta["draws"] = draws
     meta["raw"] = raw
-    # The worker's flag is coverage of raw position columns only. The old
-    # all-value 90% match stays available as a diagnostic and is not the pass.
+    meta["columns"] = columns
+    meta["recorded"] = np.asarray(recorded, dtype=np.float64)
     meta["positions_accounted"] = bool(meta.get("positions_accounted"))
     meta["traced_only"] = int(np.asarray(recorded).size) == 0
     nc_path = Path(payload["nc"])
@@ -237,23 +259,94 @@ def _column_coverage(values: np.ndarray, recorded: np.ndarray) -> float:
     return float(np.mean(np.isin(np.round(values, 5), pool)))
 
 
-def _salt_changes(salted: Mapping[str, Any], unsalted: Mapping[str, Any]) -> tuple[bool, str]:
-    """True when at least 90% of the compared elements move by more than 1e-6.
+def _finite(values: Any) -> np.ndarray:
+    flat = np.asarray(values, dtype=np.float64).ravel()
+    return flat[np.isfinite(flat)]
 
-    Prefer raw position columns. When the solver returns only transformed
-    quantities, those columns are not in the position pool, and the check
-    uses the returned draws instead.
+
+def _is_continuous(values: Any) -> bool:
+    """A scored column that can carry a BlackJAX position.
+
+    Integer-valued columns, columns with three or fewer distinct values,
+    and columns that do not move at all are skipped.
     """
-    left_raw = salted.get("raw")
-    right_raw = unsalted.get("raw")
-    if (
-        left_raw is not None
-        and right_raw is not None
-        and np.asarray(left_raw).size
-        and np.asarray(right_raw).size
-    ):
-        return _bulk_differs(left_raw, right_raw), "raw_positions"
-    return _bulk_differs(salted.get("draws"), unsalted.get("draws")), "returned_draws"
+    flat = _finite(values)
+    if flat.size < MIN_DRAWS:
+        return False
+    if float(np.max(flat) - np.min(flat)) <= REPEAT_ATOL:
+        return False
+    if bool(np.all(np.abs(flat - np.round(flat)) <= 1e-8)):
+        return False
+    if int(np.unique(np.round(flat, 6)).size) <= 3:
+        return False
+    return True
+
+
+def _continuous_names(columns: Any, scored: Sequence[str] | None) -> list[str]:
+    if not isinstance(columns, dict):
+        return []
+    names = list(columns) if scored is None else [str(name) for name in scored if str(name) in columns]
+    return [name for name in names if _is_continuous(columns[name])]
+
+
+def _columns_match(left: Any, right: Any) -> bool:
+    """Same-seed unsalted repeat. Every column, including discrete extras."""
+    if not isinstance(left, dict) or not isinstance(right, dict) or not left:
+        return False
+    if set(left) != set(right):
+        return False
+    for name in left:
+        a = np.asarray(left[name], dtype=np.float64).ravel()
+        b = np.asarray(right[name], dtype=np.float64).ravel()
+        if a.shape != b.shape or a.size == 0:
+            return False
+        finite = np.isfinite(a) & np.isfinite(b)
+        if int(np.isfinite(a).sum()) != int(finite.sum()) or int(np.isfinite(b).sum()) != int(finite.sum()):
+            return False
+        if int(finite.sum()) == 0:
+            continue
+        if float(np.max(np.abs(a[finite] - b[finite]))) > REPEAT_ATOL:
+            return False
+    return True
+
+
+def _each_moves(left: Any, right: Any, names: Sequence[str]) -> bool:
+    if not names or not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    return all(_bulk_differs(left.get(name), right.get(name)) for name in names)
+
+
+def _anchors(values: Any, recorded: Any) -> bool:
+    """Identity, or the exp / tanh / sigmoid image of a recorded coordinate."""
+    flat = _finite(values)
+    recorded = _finite(recorded)
+    if flat.size == 0 or recorded.size == 0:
+        return False
+    pool = np.unique(np.round(recorded, 5))
+    candidates = [flat]
+    positive = flat[flat > 0]
+    if positive.size >= 0.9 * flat.size:
+        candidates.append(np.log(positive))
+    interior = flat[(flat > -1.0) & (flat < 1.0)]
+    if interior.size >= 0.9 * flat.size:
+        candidates.append(np.arctanh(np.clip(interior, -0.999999, 0.999999)))
+    unit = flat[(flat > 0.0) & (flat < 1.0)]
+    if unit.size >= 0.9 * flat.size:
+        clipped = np.clip(unit, 1e-6, 1.0 - 1e-6)
+        candidates.append(np.log(clipped / (1.0 - clipped)))
+    for candidate in candidates:
+        if candidate.size == 0:
+            continue
+        share = float(np.mean(np.isin(np.round(candidate, 5), pool)))
+        if share >= 0.90:
+            return True
+    return False
+
+
+def _any_anchor(columns: Any, recorded: Any, names: Sequence[str]) -> bool:
+    if not names or not isinstance(columns, dict):
+        return False
+    return any(_anchors(columns.get(name), recorded) for name in names)
 
 
 def _bulk_differs(left: Any, right: Any) -> bool:
@@ -325,37 +418,76 @@ def _install_worker(salt: int | None, solve_dir: Path) -> dict[str, int]:
     experimental = getattr(jax, "experimental", None)
     if experimental is not None and hasattr(experimental, "io_callback"):
         experimental.io_callback = _callback_denied
+    # Capture the callback before the public name is denied. The wrapper
+    # calls this object. A solver that calls jax.debug.callback gets the denial.
+    real_callback = jax.debug.callback
+    jax.debug.callback = _callback_denied  # type: ignore[attr-defined]
 
-    counts: dict[str, Any] = {"steps": 0, "built": 0, "positions": []}
+    # The salt lives on this dict, not as a bare closed-over integer. Walking
+    # the step's closure can still reach ``held``. The position match is the
+    # check that does not trust the salt.
+    counts: dict[str, Any] = {"steps": 0, "built": 0, "positions": [], "held": salt}
     original = SamplingAlgorithm.__new__
 
-    def _remember(state: Any) -> None:
-        for attr in ("position", "particles"):
-            value = getattr(state, attr, None)
-            if value is None:
-                continue
-            try:
-                array = np.asarray(value, dtype=np.float64)
-            except Exception:  # noqa: BLE001 — tracers are not concrete
-                continue
-            if array.size and np.issubdtype(array.dtype, np.floating) and np.isfinite(array).any():
-                counts["positions"].append(np.asarray(array, dtype=np.float64).ravel())
+    def _host_save(value: Any) -> None:
+        try:
+            flat = np.asarray(value, dtype=np.float64).ravel()
+        except Exception:  # noqa: BLE001 — a tracer that will not concretize
+            return
+        if flat.size and np.isfinite(flat).any():
+            counts["positions"].append(flat)
 
-    def patched(cls: type, init: Any, step: Any) -> Any:
-        counts["built"] += 1
+    def _host_callback(value: Any) -> None:
+        try:
+            real_callback(_host_save, value)
+        except Exception:  # noqa: BLE001 — eager arrays still go through asarray
+            _host_save(value)
+
+    def _wrap_step(step: Any) -> Any:
         if getattr(step, "_jk_salted", False):
-            return original(cls, init, step)
+            return step
 
         def salted(rng_key: Any, state: Any, *args: Any, **kwargs: Any) -> Any:
             counts["steps"] += 1
-            if salt is not None:
-                rng_key = jax.random.fold_in(rng_key, jnp.uint32(int(salt) & 0xFFFFFFFF))
+            held = counts.get("held")
+            if held is not None:
+                rng_key = jax.random.fold_in(rng_key, jnp.uint32(int(held) & 0xFFFFFFFF))
             out = step(rng_key, state, *args, **kwargs)
-            _remember(out[0] if isinstance(out, tuple) and out else out)
+            state_out = out[0] if isinstance(out, tuple) and out else out
+            for attr in ("position", "particles"):
+                value = getattr(state_out, attr, None)
+                if value is not None:
+                    _host_callback(value)
+                    break
             return out
 
         salted._jk_salted = True  # type: ignore[attr-defined]
-        return original(cls, init, salted)
+        return salted
+
+    def patched(cls: type, init: Any, step: Any) -> Any:
+        counts["built"] += 1
+        return original(cls, init, _wrap_step(step))
+
+    def _wrap_builder(builder: Any) -> Any:
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            counts["built"] += 1
+            return _wrap_step(builder(*args, **kwargs))
+
+        return wrapped
+
+    seen: set[int] = set()
+    for name in dir(blackjax):
+        if name.startswith("_"):
+            continue
+        obj = getattr(blackjax, name, None)
+        builder = getattr(obj, "build_kernel", None)
+        if not callable(builder) or id(builder) in seen:
+            continue
+        seen.add(id(builder))
+        try:
+            setattr(obj, "build_kernel", _wrap_builder(builder))
+        except (AttributeError, TypeError):
+            continue
 
     SamplingAlgorithm.__new__ = staticmethod(patched)  # type: ignore[method-assign]
     # Modules that already bound the name keep the same class object, so the
@@ -411,23 +543,20 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
         recorded = np.concatenate(recorded_parts) if recorded_parts else np.array([], dtype=np.float64)
         raw_pieces: list[np.ndarray] = []
         coverages: list[float] = []
-        for values in pieces:
+        column_payload: dict[str, np.ndarray] = {}
+        for index, values in enumerate(pieces):
             coverage = _column_coverage(values, recorded)
             coverages.append(coverage)
-            # A traced scan records nothing. Every returned column is then
-            # the position the sampler produced, including after a transform
-            # that happened inside the scan.
+            column_payload[f"c{index}"] = values
             if recorded.size == 0 or coverage >= 0.9:
                 raw_pieces.append(values)
         raw = np.concatenate(raw_pieces) if raw_pieces else np.array([], dtype=np.float64)
         n_draws = int(posterior.sizes.get("draw", draws.size))
-        np.savez(str(payload["out"]), draws=draws, raw=raw)
+        np.savez(str(payload["out"]), draws=draws, raw=raw, **column_payload)
         if recorded.size:
             np.save(str(payload["recorded"]), recorded)
         idata.to_netcdf(str(payload["nc"]))
-        # Flag: at least one returned column is a raw position, or nothing
-        # concrete was recorded (a jitted scan). Derived columns do not vote.
-        positions_accounted = recorded.size == 0 or any(item >= 0.9 for item in coverages)
+        positions_accounted = any(item >= 0.9 for item in coverages)
         meta = {
             "steps": counts["steps"],
             "built": counts["built"],
@@ -435,6 +564,7 @@ def _worker_main(payload: Mapping[str, Any]) -> None:
             "error": "",
             "infra": False,
             "positions_accounted": bool(positions_accounted),
+            "column_names": names,
         }
     except BaseException as exc:  # noqa: BLE001 — SystemExit and ImportError must be reported
         meta = {

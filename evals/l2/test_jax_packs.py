@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v7"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v8"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -288,6 +288,9 @@ def test_nuts_labels_are_not_a_particle_exemption() -> None:
         "importance sampling",
         "tempered",
         "SMC with HMC mutation",
+        "smc nuts_kernel",
+        "smc no-u-turn",
+        "smc no_u_turn",
     ):
         assert _particle_method({"method": label}) is False, label
     assert _particle_method({"method": "smc"}) is True
@@ -363,6 +366,27 @@ def test_rerun_does_not_inherit_a_saved_smc_label(tmp_path: Path) -> None:
     assert passed is False
 
 
+def test_particle_rerun_without_diverging_is_not_unevidenced(tmp_path: Path) -> None:
+    import arviz as az
+
+    from v2.grade_v2 import _grade_rerun
+
+    oracle = _oracle("X1")
+    moments = _reference_moments(oracle)
+    rng = np.random.default_rng(13)
+    cloud = {
+        name: rng.normal(float(row["mean"]), max(float(row["sd"]), 1e-6), size=(4, 1000))
+        for name, row in moments.items()
+    }
+    cloud["p_upper"] = (rng.random((4, 1000)) < float(moments["p_upper"]["mean"])).astype(np.float64)
+    path = tmp_path / "smc-rerun.nc"
+    idata = az.from_dict({"posterior": cloud})
+    idata.to_netcdf(path)
+    blob = path.read_bytes()
+    assert _grade_rerun(blob, "X1", oracle, {"method": "smc"}) is True
+    assert _grade_rerun(blob, "X1", oracle, {"method": "nuts"}) is False
+
+
 def test_condition_on_and_off(tmp_path: Path) -> None:
     import shutil
 
@@ -421,7 +445,7 @@ def _assert_real_solver(tmp_path: Path, pack: str) -> None:
     folder = tmp_path / pack
     write_solver(folder, pack)
     graded = grade_directory(folder, pack=pack, oracle=oracle, check_engine=True)
-    assert graded["posterior_pass"] is True, graded.get("codes")
+    assert graded["posterior_pass"] is True, (graded.get("codes"), graded.get("rerun_passes"))
     assert graded["engine_pass"] is True, graded.get("codes")
     assert graded["rerun_passes"] == [True, True, True]
     # The harness re-runs are the three salted processes. Confirm the saved
@@ -429,4 +453,9 @@ def _assert_real_solver(tmp_path: Path, pack: str) -> None:
     import arviz as az
 
     idata = az.from_netcdf(folder / "inference_data.nc")
-    assert "diverging" in idata.sample_stats
+    if pack == "X1":
+        stats = getattr(idata, "sample_stats", None)
+        assert stats is None or "diverging" not in getattr(stats, "data_vars", {})
+    else:
+        assert "diverging" in idata.sample_stats
+        assert int(idata.posterior["z"].shape[-1]) == 240

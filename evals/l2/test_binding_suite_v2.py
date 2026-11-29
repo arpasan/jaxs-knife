@@ -17,7 +17,9 @@ SUITE_V3 = REPO / ".local" / "cycle2-sealed-suite-v3"
 SUITE_V4 = REPO / ".local" / "cycle2-sealed-suite-v4"
 SUITE_V5 = REPO / ".local" / "cycle2-sealed-suite-v5"
 SUITE_V6 = REPO / ".local" / "cycle2-sealed-suite-v6"
-SUITE = REPO / ".local" / "cycle2-sealed-suite-v7"
+SUITE_V7 = REPO / ".local" / "cycle2-sealed-suite-v7"
+SUITE = REPO / ".local" / "cycle2-sealed-suite-v8"
+SUITE_V7_MANIFEST = "0a4a69b7e23dfdd2656ca3ae6bd778b6a54a4bb65d0ed7621a9219576dd6131e"
 SUITE_V6_MANIFEST = "5ae0f8954fbcff699aad97a67f6d03718701ef4b9bee644441d09ac3892ae11f"
 SUITE_V5_MANIFEST = "df25e3b74395366207cfac84d4121bd1bc0c053c9a51d683503b29f56f8e2294"
 MAINTENANCE = REPO / ".local" / "cycle2-sealed-maintenance"
@@ -85,7 +87,18 @@ def test_suite_v6_stays_the_superseded_seal() -> None:
     assert binding["ok"] is False
 
 
-def test_suite_v7_binds_the_current_checkout() -> None:
+def test_suite_v7_stays_the_superseded_seal() -> None:
+    raw = (SUITE_V7 / "FREEZE_MANIFEST.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SUITE_V7_MANIFEST
+    assert SUITE_V7_MANIFEST.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v7-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V6_MANIFEST
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V7)
+    assert binding["ok"] is False
+
+
+def test_suite_v8_binds_the_current_checkout() -> None:
     raw = (SUITE / "FREEZE_MANIFEST.json").read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     assert digest not in {
@@ -94,11 +107,12 @@ def test_suite_v7_binds_the_current_checkout() -> None:
         SUITE_V4_MANIFEST,
         SUITE_V5_MANIFEST,
         SUITE_V6_MANIFEST,
+        SUITE_V7_MANIFEST,
     }
     assert digest.encode() not in raw
     manifest = json.loads(raw)
-    assert manifest["suite_revision"] == "v7-2026-11-29"
-    assert manifest["supersedes"] == SUITE_V6_MANIFEST
+    assert manifest["suite_revision"] == "v8-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V7_MANIFEST
     assert manifest["status"] == "pending-review"
     assert manifest["run_ready"] is False
     assert manifest["solvers_launched"] is False

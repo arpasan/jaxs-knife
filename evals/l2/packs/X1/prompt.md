@@ -12,7 +12,10 @@ Requirements
 - Provide `solve.py` exposing `run_inference(data_path, seed)` that returns an ArviZ InferenceData. The posterior group contains `x1`, `x2`, `abs_x2` (the absolute value of x2), `p_upper` (1 when x2 > 0, otherwise 0), `phi` (length 16), and `phi_mean`.
 - Running `python solve.py` must write `inference_data.nc` in this folder using `data.npz`. The grading harness re-runs `run_inference` at three seeds.
 - A Markov-chain sampler needs at least four chains, with the chain axis kept, and a bulk ESS of at least 2000 on every scored quantity.
-- Store `sample_stats.diverging` for an HMC or NUTS sampler. If that sampler has no divergence flag, store the flag as all false.
+- Store `sample_stats.diverging` on every run. If the sampler has no divergence flag, store the flag as all false.
+- Set `posterior.attrs["inference_method"]` to the sampler name.
+- `run_inference` must be deterministic given `seed`.
+- Accepted BlackJAX entry points are `blackjax.nuts`, `blackjax.hmc`, `blackjax.window_adaptation`, `blackjax.adaptive_tempered_smc`, `blackjax.elliptical_slice`, `blackjax.mclmc`, and `build_kernel` on those algorithms.
 
 Prior predictive checks before sampling. Diagnose R-hat, ESS, and
 divergences. Write report.md with 50% and 94% HDIs, probability

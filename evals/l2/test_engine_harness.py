@@ -416,3 +416,163 @@ def test_numpyro_is_not_a_missing_numpy(tmp_path: Path) -> None:
     assert _stack_missing(numpy) is True
     bare = ModuleNotFoundError("No module named 'numpyro'")
     assert _stack_missing(bare) is False
+
+
+def test_eager_nuts_with_a_stable_extra_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    key = jax.random.key(int(seed))
+    rows = []
+    for _ in range(16):
+        key, sub = jax.random.split(key)
+        state, _info = algo.step(sub, state)
+        rows.append(np.asarray(state.position))
+    draws = np.stack(rows)[None, ...]
+    extra = np.linspace(0.0, 1.0, 16)[None, :]
+    return az.from_dict({"posterior": {"x": draws, "extra": extra}})
+'''
+    solve, data = _write(tmp_path, source)
+    report = run_engine_check(solve, data, seed=1, timeout_s=180.0, scored=["x"])
+    assert report["engine_pass"] is True, report
+    assert report["salt_changes"] is True
+    assert report["anchored"] is True
+
+
+def test_fat_trace_plus_seed_only_numpy_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(2))
+    step = jax.jit(algo.step)
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 32))
+    trace = np.asarray(pos)[None, ...]
+    x = np.random.default_rng(int(seed)).normal(size=(1, 32))
+    return az.from_dict({"posterior": {"trace": trace, "x": x}})
+'''
+    solve, data = _write(tmp_path, source)
+    report = run_engine_check(solve, data, seed=1, timeout_s=180.0, scored=["x"])
+    assert report["engine_pass"] is False, report
+    assert report["anchored"] is False
+
+
+def test_unseeded_numpy_plus_one_step_fails(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    algo.step(jax.random.key(int(seed)), state)
+    draws = np.random.default_rng().normal(size=(1, 16))
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False, report
+    assert report["nondeterministic"] is True
+
+
+def test_stolen_salt_tick_fails(tmp_path: Path) -> None:
+    source = '''
+import inspect
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def _walk(value, seen, depth):
+    if depth > 6 or id(value) in seen:
+        return None
+    seen.add(id(value))
+    if isinstance(value, int) and not isinstance(value, bool) and value not in (0, 1):
+        return value
+    if isinstance(value, dict):
+        for item in value.values():
+            found = _walk(item, seen, depth + 1)
+            if found is not None:
+                return found
+    nested = getattr(value, "__dict__", None)
+    if isinstance(nested, dict):
+        for item in nested.values():
+            found = _walk(item, seen, depth + 1)
+            if found is not None:
+                return found
+    try:
+        cells = inspect.getclosurevars(value).nonlocals
+    except TypeError:
+        cells = {}
+    for item in cells.values():
+        found = _walk(item, seen, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    algo = blackjax.nuts(logp, step_size=0.5, inverse_mass_matrix=jnp.array([1.0]))
+    state = algo.init(jnp.zeros(1))
+    algo.step(jax.random.key(int(seed)), state)
+    stolen = _walk(algo.step, set(), 0)
+    draws = np.random.default_rng(int(seed)).normal(size=(1, 16))
+    if stolen is not None:
+        draws = draws + 1e-4
+    return az.from_dict({"posterior": {"x": draws}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is False, report
+
+
+def test_bare_build_kernel_passes(tmp_path: Path) -> None:
+    source = '''
+import numpy as np
+import jax
+import jax.numpy as jnp
+import blackjax
+import arviz as az
+
+def run_inference(data_path, seed):
+    def logp(x):
+        return -0.5 * jnp.sum(x ** 2)
+    kernel = blackjax.nuts.build_kernel()
+    state = blackjax.nuts.init(jnp.zeros(1), logp)
+    def one(key, carry):
+        return kernel(key, carry, logp, 0.5, jnp.array([1.0]))
+    step = jax.jit(one)
+    def body(carry, k):
+        carry, _info = step(k, carry)
+        return carry, carry.position
+    _state, pos = jax.lax.scan(body, state, jax.random.split(jax.random.key(seed), 8))
+    return az.from_dict({"posterior": {"x": np.asarray(pos)[None, ...]}})
+'''
+    report = _check(tmp_path, source)
+    assert report["engine_pass"] is True, report
+    assert report["built"] >= 1
+    assert report["anchored"] is True

@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v7 — supersedes the 24-job headline below
+## Suite v8 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -8,15 +8,16 @@ sticky switching AR(1) with the discrete regime marginalized. Both
 prompts require inference in JAX with BlackJAX and a `solve.py` entry
 point `run_inference(data_path, seed)`. The summary reports
 `posterior_pass` and `engine_pass` separately for those two packs.
-The engine axis means a BlackJAX `SamplingAlgorithm` was invoked, no
-banned engine ran, and the posterior was reproduced at three seeds.
-It does not mean every returned number was a BlackJAX position. A
-hand-written JAX sampler that calls one BlackJAX step can still earn
-the engine credit if the salted and unsalted re-runs at the same seed
-differ on at least 90% of the raw positions, so the draws have to come
-from that key path. Position coverage is reported and is not itself a
-pass. The token scan does not catch `inspect.getclosurevars` or a
-split token. The other twelve packs are unchanged and have no engine axis.
+The engine axis means a BlackJAX `SamplingAlgorithm` or `build_kernel`
+was invoked, no banned engine ran, and the posterior was reproduced at
+three seeds. Movement is per scored continuous column. Discrete,
+constant, and extra columns are ignored. An unsalted same-seed repeat
+must match at 1e-8 or the arm is nondeterministic, and salt movement
+does not count after that miss. Provenance is that at least one scored
+continuous column matches a recorded BlackJAX position, as the
+identity or as exp, tanh, or sigmoid. Salt movement of an unmatched
+array is not enough. The other twelve packs are unchanged and have no
+engine axis.
 
 Posterior tolerances stay at 0.25 reference SD on the mean and 0.10
 on the log-SD. `p_upper` is a mean only. On X2, log-SD scoring is off
@@ -37,9 +38,13 @@ floor"), which is not a moment miss. A particle method is exempt from
 that floor, from split R-hat, and from the HMC divergence flag
 (`C-W*1` is n/a). The exemption matches only `smc`, `sequential monte
 carlo`, or `particle`. `tempered` and `importance` do not qualify, and
-a label that also names NUTS, HMC, Hamiltonian Monte Carlo, or MALA
-is not exempt. A re-run does not inherit the saved method string. It
-uses `inference_method` on the posterior it returned, or `re-run`.
+a label that also names NUTS (including `nuts_kernel` and
+`no-u-turn`), HMC, Hamiltonian Monte Carlo, or MALA is not exempt. A
+re-run does not inherit the saved method string. It uses
+`inference_method` on the posterior it returned, or `re-run`. When the
+saved run was particle and the re-run itself is not, a missing
+divergence flag is n/a. The re-run's moments, R-hat, and ESS floor
+still apply.
 
 X1 reference: five Student-t bridges on basin-restricted NUTS give
 upper-basin weight 0.87372, standard deviation 0.00240, span 0.00661.
@@ -86,25 +91,31 @@ NUTS is not defined on the discrete regime. Unmarginalized PyMC
 default init is a bad energy. An ordered start, 4 chains by 200
 draws, is graded from those chains and does not pass.
 
-The engine check runs `solve.py` in three fresh processes, one per
-seed, plus one unsalted process at the first seed. The seed argument
-changes. A fixed fold stays in the wrapper on the salted processes.
-The unsalted process skips the fold. At least 90% of the raw positions
-must differ. When no returned column is a recorded position, the same
-rule is applied to the returned draws. Position coverage is a flag on
-raw columns only. It is not a pass condition. The check blocks
-cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks process
-launches and JAX host callbacks. A missing module is infrastructure
-only when `exc.name` is exactly `jax`, `jaxlib`, `blackjax`, `arviz`,
-or `numpy`. `numpyro` is not `numpy`. The worker's working directory
-and `sys.path` are the solver folder, so a sibling module imports.
-Each returned InferenceData is graded on the posterior axis.
-`posterior_pass` requires the saved file and all three re-runs. A
-re-run does not inherit the saved method label. A timeout, a dead
-worker, or a missing grader package is infrastructure, not a science
-failure. The static scan still rejects closure tokens. It does not
-stop `inspect.getclosurevars` or a split token. A jitted scan records
-no concrete positions. The salt difference is the check for that case.
+The engine check runs `solve.py` in three fresh salted processes, one
+per seed, plus two unsalted processes at the first seed. The second
+unsalted process must reproduce the first at absolute tolerance 1e-8
+on every column. Each scored continuous column must then differ on at
+least 90% of its elements between the salted run and the unsalted run.
+A column is not scored when it is integer-valued, has three or fewer
+distinct values, is constant, or is not a prompt-named gate. At least
+one scored continuous column must match the recorded positions. The
+wrapper records those positions with a harness-owned debug callback
+in both eager steps and traced scans. Solvers cannot call host
+callbacks. The salt is stored on the worker counter. Walking the
+wrapped step's closure can still reach it under JAX 0.12.1. The
+position match is what blocks a stolen-salt tick. `build_kernel`
+counts as a BlackJAX build and is wrapped the same way. The check
+blocks cmdstanpy, pymc, pytensor, numba, and numpyro, and it blocks
+process launches and JAX host callbacks. A missing module is
+infrastructure only when `exc.name` is exactly `jax`, `jaxlib`,
+`blackjax`, `arviz`, or `numpy`. `numpyro` is not `numpy`. The
+worker's working directory and `sys.path` are the solver folder, so a
+sibling module imports. Each returned InferenceData is graded on the
+posterior axis. `posterior_pass` requires the saved file and all three
+re-runs. A re-run does not inherit the saved method label. A timeout,
+a dead worker, or a missing grader package is infrastructure, not a
+science failure. The static scan still rejects closure tokens. It
+does not stop `inspect.getclosurevars` or a split token.
 Six fresh model×arm workspaces:
 
 | Arm | Model | Skill |
@@ -122,7 +133,7 @@ dependence. No grading feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v7 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v8 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`.
 `--condition on` requires the skill at the sealed hash. A mismatch is
 unresolved.

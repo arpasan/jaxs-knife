@@ -42,8 +42,7 @@ def run_inference(data_path, seed):
     pos = pos[:keep].reshape(4, keep // 4, pos.shape[-1])
     cols = quantities_from_position(pos)
     posterior = {name: np.asarray(values) for name, values in cols.items()}
-    diverging = np.zeros(pos.shape[:2], dtype=bool)
-    idata = az.from_dict({"posterior": posterior, "sample_stats": {"diverging": diverging}})
+    idata = az.from_dict({"posterior": posterior})
     idata.posterior.attrs["inference_method"] = "smc"
     return idata
 '''
@@ -60,9 +59,15 @@ def run_inference(data_path, seed):
 
     y = np.asarray(np.load(data_path)["y"])
     log_p = make_log_posterior(y, jacobian=True, kind="marginal")
-    run = sample_nuts(log_p, seed=int(seed), n_chains=4, warmup=400, draws=1200)
+    run = sample_nuts(log_p, seed=int(seed), n_chains=4, warmup=500, draws=2000)
     cols = quantities_from_unconstrained(run["position"])
     posterior = {name: np.asarray(values) for name, values in cols.items()}
+    # A 240-step decoded regime, repeated on every draw. It is integer-valued,
+    # so the engine ignores it. The continuous parameters stay the scored columns.
+    mu = np.stack([posterior["mu_0"], posterior["mu_1"], posterior["mu_2"]], axis=-1)
+    mu_bar = np.mean(mu, axis=(0, 1))
+    path = np.abs(y[:, None] - mu_bar[None, :]).argmin(axis=-1).astype(np.float64)
+    posterior["z"] = np.broadcast_to(path, mu.shape[:2] + (y.shape[0],)).copy()
     idata = az.from_dict(
         {"posterior": posterior, "sample_stats": {"diverging": np.asarray(run["divergent"])}}
     )
@@ -90,6 +95,8 @@ def write_solver(folder: Path, pack: str) -> None:
     posterior = idata.posterior
     quantities: dict[str, dict[str, list[float]]] = {}
     for name in posterior.data_vars:
+        if str(name) == "z":
+            continue
         flat = np.asarray(posterior[name].values, dtype=float).ravel()
         flat = flat[np.isfinite(flat)]
         lo, hi = np.quantile(flat, [0.03, 0.97])

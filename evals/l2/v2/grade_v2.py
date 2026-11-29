@@ -76,7 +76,8 @@ _NON_HMC_FAMILY = re.compile(r"\b(gibbs|metropolis(?:-hastings)?|mh)\b", re.I)
 # Only a particle method is exempt from chain diagnostics. "tempered" and
 # "importance" alone are not. An HMC token in the same label cancels it.
 _PARTICLE_FAMILY = re.compile(r"\b(?:smc|sequential monte carlo|particles?)\b", re.I)
-_EXEMPTION_BLOCK = re.compile(r"\b(?:nuts|hmc|hamiltonian|mala)\b", re.I)
+# "nuts" is not bounded: "nuts_kernel" must veto. "no-u-turn" is the same sampler.
+_EXEMPTION_BLOCK = re.compile(r"nuts|no-u-turn|no_u_turn|\b(?:hmc|hamiltonian|mala)\b", re.I)
 # X1/X2 allowance never uses an ESS below this. A shorter run is not graded
 # more loosely, and a scored quantity under the floor fails.
 ESS_FLOOR = 2000.0
@@ -691,6 +692,10 @@ def _divergences_apply(results: Mapping[str, Any] | None) -> bool:
     """
     if not isinstance(results, dict):
         return True
+    # A re-run of a saved particle method does not grow an HMC divergence
+    # requirement the saved grade did not have. Moments still apply.
+    if results.get("diverging_not_applicable") is True:
+        return False
     label = _method_role_text(results)
     if label is None:
         return True
@@ -1056,8 +1061,20 @@ def _grade_engine(
         return False, "no sealed data file for the engine check", [], False
     from .engine_harness import run_engine_check
 
+    gates = oracle.get("gates") if isinstance(oracle.get("gates"), dict) else {}
+    scored = tuple(
+        str(name)
+        for name, spec in gates.items()
+        if isinstance(spec, dict) and spec.get("active", True)
+    )
     try:
-        report = run_engine_check(solve_py, data_path, seed=pack_seed(pack), timeout_s=900.0)
+        report = run_engine_check(
+            solve_py,
+            data_path,
+            seed=pack_seed(pack),
+            timeout_s=900.0,
+            scored=scored,
+        )
     except Exception as exc:  # noqa: BLE001 — the harness must not crash the grader
         return False, f"engine harness failed: {exc}", [], True
     if report.get("infra"):
@@ -1069,7 +1086,8 @@ def _grade_engine(
     if report.get("engine_pass"):
         evidence = (
             "BlackJAX step ran; three seeds returned posteriors; "
-            f"steps={report.get('steps')}; positions_accounted={report.get('positions_accounted')}"
+            f"steps={report.get('steps')}; anchored={report.get('anchored')}; "
+            f"deterministic={not report.get('nondeterministic')}"
         )
         return True, evidence, rerun_passes, False
     return False, "engine check failed: " + json.dumps(
@@ -1114,7 +1132,12 @@ def _grade_rerun(
         if posterior is None:
             return False
         quantities: dict[str, Any] = {}
+        gates = oracle.get("gates") if isinstance(oracle.get("gates"), dict) else {}
+        gate_names = {str(name) for name in gates}
         for name in posterior.data_vars:
+            # An extra column such as a decoded regime is not a scored interval.
+            if gate_names and str(name) not in gate_names:
+                continue
             values = np.asarray(posterior[name].values, dtype=float)
             flat = values[np.isfinite(values)]
             if flat.size < 20:
@@ -1133,8 +1156,12 @@ def _grade_rerun(
             named = attrs.get("inference_method")
             if isinstance(named, str) and named.strip():
                 method = named.strip()
+        saved_particle = _particle_method(results if isinstance(results, dict) else None)
+        body: dict[str, Any] = {"method": method, "engine": "blackjax", "quantities": quantities}
+        if saved_particle and not _particle_method(body):
+            body["diverging_not_applicable"] = True
         (folder / "results.json").write_text(
-            json.dumps({"method": method, "engine": "blackjax", "quantities": quantities}),
+            json.dumps(body),
             encoding="utf-8",
         )
         (folder / "report.md").write_text(

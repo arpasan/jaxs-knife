@@ -1,6 +1,6 @@
 # Isolated skill evaluation
 
-## Suite v13 — supersedes the 24-job headline below
+## Suite v14 — supersedes the 24-job headline below
 
 Fourteen packs: E1, H1, A1, K1, J1, M1, J2, H2, H3, G1, T1, P1, X1, X2.
 X1 is an 18-dimensional mirrored sensor localization. X2 is a 3-state
@@ -159,22 +159,30 @@ Six arm trees. Each pack folder is its own Cursor workspace:
 
 **84 openings.** `<workspace>` is the pack folder. `prompt.md` is in
 that folder. On an on arm the skill is
-`<workspace>/.cursor/skills/jaxs-knife`. Within an arm, pack order is a
-disclosed dependence. No grading feedback and no sharing across arms
-or models.
+`<workspace>/.cursor/skills/jaxs-knife`, and that directory is the only
+entry under `<workspace>/.cursor`. `skill_tree_sha256` ignores
+`.DS_Store` and `._*` files. The six arm trees are prepared outside
+this clone. The default root is `~/jaxs-arms-<date>`, and
+`prepare_cycle` prints that path. A root inside the clone, or a root
+whose ancestor up to `$HOME` (not including `$HOME`) contains
+`AGENTS.md`, `.cursor`, `CLAUDE.md`, or `.cursorrules`, is refused.
+Within an arm, pack order is a disclosed dependence. No grading
+feedback and no sharing across arms or models.
 
 The grader is `v2/grade_v2.py`. From the repository root, with no
 `PYTHONPATH`, score an arm with
-`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v13 --manifest-sha256 <published digest> --condition on`.
+`python3 -m evals.l2.v2.score_arm <arm> --sealed .local/cycle2-sealed-suite-v14 --manifest-sha256 <published digest> --condition on`.
 `--condition off` requires that no pack contains `.cursor/skills`, and
 that the arm has no `.cursor` directory. Both conditions refuse
-`AGENTS.md` on the arm or the pack, and `.cursor/rules` on the arm or
-the pack. `--condition on` requires the skill at the sealed hash inside
-the pack. A mismatch is unresolved. Grading also requires
-`<arm>/arm_receipt.json`: the operator attests that host
-`~/.cursor/skills` and `~/.cursor/rules` were empty, and records a
-dummy probe of one on pack (skill listed) and one off pack (skill
-absent) before launch.
+`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.agents`, `.claude`,
+`.codex/skills`, and `.cursor/rules` on the arm and on the pack.
+`--condition on` requires the skill at the sealed hash inside the pack
+and refuses any other skill or `.cursor` entry. A mismatch is
+unresolved. Grading also requires `<arm>/arm_receipt.json`: the
+operator attests that host `~/.cursor/skills`, `~/.cursor/rules`,
+`~/.agents`, `~/.claude`, `~/.codex/skills`, `~/.cursorrules`, and
+`~/CLAUDE.md` were empty, and records a dummy probe of one on pack
+(skill listed) and one off pack (skill absent) before launch.
 
 The command refuses a digest that is not the manifest file's sha256,
 and it refuses `run_ready: false` unless `--allow-not-run-ready` is
@@ -221,6 +229,8 @@ JAX 0.12.1. The lock sha256 is
 `d7fe0ed48a2c35df657805f74719cd7a05d90173e46afc06841c7387268b9839`.
 Every arm gets a new virtualenv built from
 `solver/requirements.hashed.txt` with `--require-hashes --no-deps`.
+`solver/install.sh` invokes `python3.12` and stops if that interpreter
+is absent.
 `environment.yml` pins the same versions. A `pip freeze` diff against
 the arm's receipt invalidates the arm. The operator verifies the
 pinned imports, that `import numpyro` fails, and
@@ -377,7 +387,8 @@ requires, in addition to the folder seal:
 
 The published file states whether those host channels were closed for
 the batch. The arm receipt records the operator's attestation that
-host `~/.cursor/skills` and `~/.cursor/rules` were empty. A receipt of
+host `~/.cursor/skills`, `~/.cursor/rules`, `~/.agents`, `~/.claude`,
+`~/.codex/skills`, `~/.cursorrules`, and `~/CLAUDE.md` were empty. A receipt of
 filenames in the attempt folder does not record them.
 
 ## Hygiene

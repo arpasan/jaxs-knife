@@ -2,8 +2,12 @@
 # Image build step. A solver arm does not run this.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PY="${PY:-python3}"
+PY="${PY:-python3.12}"
 VENV="${VENV:-$HOME/solver-venv}"
+if ! command -v "$PY" >/dev/null 2>&1; then
+  echo "error: ${PY} is required and was not found on PATH (install.sh needs python3.12)" >&2
+  exit 1
+fi
 if [[ ! -x "$VENV/bin/python" ]]; then
   "$PY" -m venv "$VENV"
 fi

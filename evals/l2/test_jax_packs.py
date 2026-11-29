@@ -17,7 +17,7 @@ import numpy as np
 from v2.grade_v2 import declared_familywise_k, grade_directory
 from v2.summarize_v2 import summarize_arm
 
-SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v13"
+SUITE = Path(__file__).resolve().parents[2] / ".local" / "cycle2-sealed-suite-v14"
 REPORT = "Limitations: the prior is a choice. 50% and 94% intervals are in results.json.\n"
 X1_MUST_FAIL = ("single_basin", "split_3_4", "split_2_4", "default_4chain", "iid_phi", "prior", "map_laplace")
 X2_MUST_FAIL = ("prior", "map_laplace", "iid", "no_jacobian", "unordered")
@@ -417,6 +417,11 @@ def _attest(receipt_path: Path, **overrides: object) -> None:
     fields: dict[str, object] = {
         "host_cursor_skills_empty": True,
         "host_cursor_rules_empty": True,
+        "host_agents_empty": True,
+        "host_claude_empty": True,
+        "host_codex_skills_empty": True,
+        "host_cursorrules_empty": True,
+        "host_claude_md_empty": True,
         "on_pack": "on-grok/E1",
         "on_skill_listed": True,
         "off_pack": "off-grok/E1",
@@ -428,6 +433,11 @@ def _attest(receipt_path: Path, **overrides: object) -> None:
         body,
         host_cursor_skills_empty=bool(fields["host_cursor_skills_empty"]),
         host_cursor_rules_empty=bool(fields["host_cursor_rules_empty"]),
+        host_agents_empty=bool(fields["host_agents_empty"]),
+        host_claude_empty=bool(fields["host_claude_empty"]),
+        host_codex_skills_empty=bool(fields["host_codex_skills_empty"]),
+        host_cursorrules_empty=bool(fields["host_cursorrules_empty"]),
+        host_claude_md_empty=bool(fields["host_claude_md_empty"]),
         on_pack=str(fields["on_pack"]),
         on_skill_listed=bool(fields["on_skill_listed"]),
         off_pack=str(fields["off_pack"]),

@@ -14,12 +14,20 @@ the CO before any arm starts.
    directory at `<workspace>/.cursor/skills/jaxs-knife`. That is the
    directory `prepare_workspace(..., condition="with")` writes. It is
    not a symlink, not the repository root, and not a restore into the
-   host `~/.cursor/skills`. Host `~/.cursor/skills` stays empty of this
-   skill for every arm, on and off. The solver image
+   host `~/.cursor/skills`. Host `~/.cursor/skills`, `~/.cursor/rules`,
+   `~/.agents`, `~/.claude`, `~/.codex/skills`, `~/.cursorrules`, and
+   `~/CLAUDE.md` stay empty for every arm, on and off. The six arm
+   trees are prepared outside this clone. The default root is
+   `~/jaxs-arms-<date>`. `python3 -m evals.l2.v2.prepare_cycle` prints
+   that path. It refuses a root inside this repository, and it refuses
+   a root whose ancestor, up to `$HOME` and not including `$HOME`,
+   contains `AGENTS.md`, `.cursor`, `CLAUDE.md`, or `.cursorrules`.
+   The solver image
    already has Python, cmdstanpy, CmdStan 2.39, PyMC, jax, jaxlib,
    blackjax, numpy, scipy, arviz, and h5netcdf, from
    `solver/requirements.hashed.txt` (Apple Silicon:
    `solver/requirements.hashed.macosx_arm64.txt`). `solver/install.sh`
+   uses `python3.12` and stops if that interpreter is absent. It
    installs that file with `--require-hashes --no-deps --no-index`.
    NumPyro is not in that lock. Verify
    those imports, and that `import numpyro` fails, before launch.
@@ -88,20 +96,23 @@ the reported 94% interval.
    Before the first launch, open one on-arm pack and one off-arm pack
    as a dummy probe. The skill is listed in the on pack and absent in
    the off pack. Record that probe, and attest that host
-   `~/.cursor/skills` and `~/.cursor/rules` were empty, with
-   `record_launch_attestation` in `evals/l2/v2/arm_env_receipt.py`.
+   `~/.cursor/skills`, `~/.cursor/rules`, `~/.agents`, `~/.claude`,
+   `~/.codex/skills`, `~/.cursorrules`, and `~/CLAUDE.md` were empty,
+   with `record_launch_attestation` in `evals/l2/v2/arm_env_receipt.py`.
    Write the mapping to `<arm>/arm_receipt.json` at the arm root, not
    inside the pack. Scoring requires that file.
 4. Score each arm from the repository root, with no `PYTHONPATH` set:
 
-   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v13 --manifest-sha256 <published digest> --condition on`
+   `python3 -m evals.l2.v2.score_arm <arm-folder> --sealed .local/cycle2-sealed-suite-v14 --manifest-sha256 <published digest> --condition on`
 
    Use `--condition off` for an off arm. `on` requires the skill at the
-   sealed `skill_tree_sha256` inside the pack. `off` requires no
-   `.cursor/skills`. Both refuse `<arm>/.cursor`, `<arm>/AGENTS.md`,
-   a pack `AGENTS.md`, and `.cursor/rules` on the arm or the pack.
-   Anything else is unresolved for that pack. The arm receipt must
-   attest empty host skills and rules, and it must record the probe.
+   sealed `skill_tree_sha256` inside the pack, and no other skill or
+   `.cursor` entry. `off` requires no `.cursor/skills`. Both refuse
+   `<arm>/.cursor`, and on the arm and the pack they refuse
+   `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.agents`, `.claude`,
+   `.codex/skills`, and `.cursor/rules`. Anything else is unresolved
+   for that pack. The arm receipt must attest those host paths empty,
+   and it must record the probe.
 
    Arms run on CPU. The harness sets `JAX_PLATFORMS=cpu`. The 1e-8
    same-seed repeat is a CPU statement.

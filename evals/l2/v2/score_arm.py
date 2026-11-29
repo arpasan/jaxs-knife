@@ -28,7 +28,7 @@ from .grade_v2 import grade_directory, load_sealed_oracle, private_sealed_hashes
 from .summarize_v2 import summarize_arm
 
 L2 = Path(__file__).resolve().parents[1]
-DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v13"
+DEFAULT_SEALED = L2.parents[1] / ".local" / "cycle2-sealed-suite-v14"
 GRADER_PINS = {
     "numpy": "2.2.4",
     "scipy": "1.18.1",
@@ -104,12 +104,16 @@ def inspect_binding(
 
 
 def skill_tree_sha256(skill_dir: Path) -> str:
-    """Hash the on-arm skill directory, path by path, ignoring bytecode."""
+    """Hash the on-arm skill directory, path by path, ignoring bytecode.
+
+    ``.DS_Store`` and AppleDouble ``._*`` files are ignored. They are
+    filesystem metadata, not part of the sealed skill.
+    """
     digest = hashlib.sha256()
     files = sorted(
         path
         for path in Path(skill_dir).rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and not path.name.endswith(".pyc")
+        if path.is_file() and not _ignored_skill_file(path)
     )
     for path in files:
         rel = path.relative_to(skill_dir).as_posix()
@@ -118,6 +122,15 @@ def skill_tree_sha256(skill_dir: Path) -> str:
         digest.update(path.read_bytes())
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def _ignored_skill_file(path: Path) -> bool:
+    """True for bytecode and for macOS metadata files."""
+    if "__pycache__" in path.parts or path.name.endswith(".pyc"):
+        return True
+    if path.name == ".DS_Store" or path.name.startswith("._"):
+        return True
+    return False
 
 
 def grader_environment() -> tuple[bool, str, dict[str, str]]:
@@ -281,13 +294,16 @@ def _skill_mismatch(
 ) -> str | None:
     """Check the pack workspace against the sealed skill tree.
 
-    ``trial`` is one pack folder. Its parent is the arm. ``on`` requires
+    ``trial`` is one pack folder. Its parent is the arm.     ``on`` requires
     ``.cursor/skills/jaxs-knife`` at ``skill_tree_sha256`` inside that
-    pack. ``off`` requires no ``.cursor/skills`` directory. Both refuse
-    ``AGENTS.md`` and ``.cursor/rules`` on the arm and on the pack, and
-    both refuse a ``.cursor`` directory on the arm. A mismatch is
-    unresolved, not a science fail. ``None`` keeps the older check,
-    which only inspects a skill directory that is already present.
+    pack, and nothing else under ``.cursor``. ``off`` requires no
+    ``.cursor/skills`` directory. Both refuse ``AGENTS.md``,
+    ``CLAUDE.md``, ``.cursorrules``, ``.agents``, ``.claude``,
+    ``.codex/skills``, and ``.cursor/rules`` on the arm and on the
+    pack, and both refuse a ``.cursor`` directory on the arm. A
+    mismatch is unresolved, not a science fail. ``None`` keeps the
+    older check, which only inspects a skill directory that is already
+    present.
     """
     scope = _scope_problem(trial, condition)
     if scope:
@@ -317,37 +333,78 @@ def _skill_mismatch(
     return None
 
 
+_PLAYBOOKS: tuple[str, ...] = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".cursorrules",
+    ".agents",
+    ".claude",
+)
+
+
 def _scope_problem(trial: Path, condition: str | None) -> str | None:
     """Refuse stray playbooks outside the pack skill copy.
 
     The opened workspace is the pack folder. An arm-level ``.cursor``
-    would apply if that arm folder were opened instead. ``AGENTS.md``
-    and ``.cursor/rules`` apply inside whichever of those folders is
-    opened.
+    would apply if that arm folder were opened instead. Cursor also
+    loads ``.agents``, ``.claude``, ``.codex/skills``, ``CLAUDE.md``,
+    and ``.cursorrules`` from the opened folder.
     """
     if condition not in {"on", "off"}:
         return None
     arm = trial.parent
-    if (arm / "AGENTS.md").exists():
-        return "arm contains AGENTS.md"
-    if (trial / "AGENTS.md").exists():
-        return "pack contains AGENTS.md"
-    if (arm / ".cursor" / "rules").exists():
-        return "arm contains .cursor/rules"
-    if (trial / ".cursor" / "rules").exists():
-        return "pack contains .cursor/rules"
+    for label, folder in (("arm", arm), ("pack", trial)):
+        for name in _PLAYBOOKS:
+            if (folder / name).exists():
+                return f"{label} contains {name}"
+        if (folder / ".codex" / "skills").exists():
+            return f"{label} contains .codex/skills"
+        if (folder / ".cursor" / "rules").exists():
+            return f"{label} contains .cursor/rules"
     if (arm / ".cursor").exists():
         return "arm contains .cursor"
+    if condition == "on":
+        return _on_skill_layout(trial)
     return None
+
+
+def _on_skill_layout(trial: Path) -> str | None:
+    """Allow only the sealed skill under the pack's ``.cursor``."""
+    cursor = trial / ".cursor"
+    if not cursor.is_dir():
+        return None
+    extras = [path.name for path in cursor.iterdir() if path.name != "skills"]
+    if extras:
+        return "on arm contains .cursor entries other than skills"
+    skills = cursor / "skills"
+    if not skills.is_dir():
+        return None
+    others = [path.name for path in skills.iterdir() if path.name != "jaxs-knife"]
+    if others:
+        return "on arm contains a skill other than jaxs-knife"
+    return None
+
+
+_HOST_ATTESTATIONS: tuple[tuple[str, str], ...] = (
+    ("host_cursor_skills_empty", "arm receipt does not attest empty host skills"),
+    ("host_cursor_rules_empty", "arm receipt does not attest empty host rules"),
+    ("host_agents_empty", "arm receipt does not attest empty host .agents"),
+    ("host_claude_empty", "arm receipt does not attest empty host .claude"),
+    ("host_codex_skills_empty", "arm receipt does not attest empty host .codex/skills"),
+    ("host_cursorrules_empty", "arm receipt does not attest empty host .cursorrules"),
+    ("host_claude_md_empty", "arm receipt does not attest empty host CLAUDE.md"),
+)
 
 
 def _arm_receipt_problem(arm: Path) -> str | None:
     """Require the operator attestation and the skill-probe record.
 
     ``arm/arm_receipt.json`` is written before launch, at the arm root,
-    not inside a pack. Host ``~/.cursor/skills`` and ``~/.cursor/rules``
-    must be attested empty. The probe must name one on pack where the
-    skill was listed and one off pack where it was absent.
+    not inside a pack. Host ``~/.cursor/skills``, ``~/.cursor/rules``,
+    ``~/.agents``, ``~/.claude``, ``~/.codex/skills``, ``~/.cursorrules``,
+    and ``~/CLAUDE.md`` must be attested empty. The probe must name one
+    on pack where the skill was listed and one off pack where it was
+    absent.
     """
     path = arm / "arm_receipt.json"
     if not path.is_file():
@@ -358,10 +415,9 @@ def _arm_receipt_problem(arm: Path) -> str | None:
         return "arm receipt does not attest empty host skills and rules"
     if not isinstance(payload, dict) or payload.get("host_channels_operator_attested") is not True:
         return "arm receipt does not attest empty host skills and rules"
-    if payload.get("host_cursor_skills_empty") is not True:
-        return "arm receipt does not attest empty host skills"
-    if payload.get("host_cursor_rules_empty") is not True:
-        return "arm receipt does not attest empty host rules"
+    for key, evidence in _HOST_ATTESTATIONS:
+        if payload.get(key) is not True:
+            return evidence
     probe = payload.get("skill_probe")
     if not isinstance(probe, dict):
         return "arm receipt has no skill probe"

@@ -70,6 +70,11 @@ def record_launch_attestation(
     *,
     host_cursor_skills_empty: bool,
     host_cursor_rules_empty: bool,
+    host_agents_empty: bool,
+    host_claude_empty: bool,
+    host_codex_skills_empty: bool,
+    host_cursorrules_empty: bool,
+    host_claude_md_empty: bool,
     on_pack: str,
     on_skill_listed: bool,
     off_pack: str,
@@ -78,15 +83,22 @@ def record_launch_attestation(
     """Record the operator's host-channel attestation and the skill probe.
 
     The booleans are the operator's observation of one on-arm pack and
-    one off-arm pack, plus whether host ``~/.cursor/skills`` and
-    ``~/.cursor/rules`` were empty. This function stores that
-    observation. It does not inspect the host home directory. Write the
-    returned mapping to ``<arm>/arm_receipt.json`` before launch.
-    Scoring requires both host directories attested empty, the skill
-    listed on the on pack, and the skill absent on the off pack.
+    one off-arm pack, plus whether these host paths were empty:
+    ``~/.cursor/skills``, ``~/.cursor/rules``, ``~/.agents``,
+    ``~/.claude``, ``~/.codex/skills``, ``~/.cursorrules``, and
+    ``~/CLAUDE.md``. This function stores that observation. It does not
+    inspect the host home directory. Write the returned mapping to
+    ``<arm>/arm_receipt.json`` before launch. Scoring requires every
+    host path attested empty, the skill listed on the on pack, and the
+    skill absent on the off pack.
     """
     receipt["host_cursor_skills_empty"] = bool(host_cursor_skills_empty)
     receipt["host_cursor_rules_empty"] = bool(host_cursor_rules_empty)
+    receipt["host_agents_empty"] = bool(host_agents_empty)
+    receipt["host_claude_empty"] = bool(host_claude_empty)
+    receipt["host_codex_skills_empty"] = bool(host_codex_skills_empty)
+    receipt["host_cursorrules_empty"] = bool(host_cursorrules_empty)
+    receipt["host_claude_md_empty"] = bool(host_claude_md_empty)
     receipt["host_channels_operator_attested"] = True
     receipt["skill_probe"] = {
         "on_pack": on_pack,

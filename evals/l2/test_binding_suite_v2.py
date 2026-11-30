@@ -26,6 +26,8 @@ SUITE_V12 = REPO / ".local" / "cycle2-sealed-suite-v12"
 SUITE_V13 = REPO / ".local" / "cycle2-sealed-suite-v13"
 SUITE_V14 = REPO / ".local" / "cycle2-sealed-suite-v14"
 SUITE = REPO / ".local" / "cycle2-sealed-suite-v15"
+SUITE_V16 = REPO / ".local" / "cycle2-sealed-suite-v16"
+SUITE_V15_MANIFEST = "a285b56da578b6dc9fa2116c9a3ac39ce51f4de9482695220ff2f3a4255e4b4c"
 SUITE_V14_MANIFEST = "acc42ba2ff28692871feee673247bf698a5c5288b091356d10e955c32188d42f"
 SUITE_V13_MANIFEST = "65ec7c7a95f05ae864c40b157a3cab675fae4a016936a667dd343aa72ca00298"
 SUITE_V12_MANIFEST = "458cd925e268144f0c4b444c7c7e1e9b6a9f1c224e07ebbe2216e9a6edb94327"
@@ -249,5 +251,70 @@ def test_suite_v15_binds_the_current_checkout() -> None:
     x1 = json.loads((SUITE / "X1" / "oracle.json").read_text(encoding="utf-8"))
     assert x1["gates"]["x2"]["fourth_standardized_moment"] > 5.0
     binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE)
+    assert binding["ok"] is True, binding["failures"]
+    assert binding["failures"] == []
+
+
+def test_suite_v16_binds_the_current_checkout() -> None:
+    raw = (SUITE_V16 / "FREEZE_MANIFEST.json").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest not in {
+        SUITE_V2_MANIFEST,
+        SUITE_V3_MANIFEST,
+        SUITE_V4_MANIFEST,
+        SUITE_V5_MANIFEST,
+        SUITE_V6_MANIFEST,
+        SUITE_V7_MANIFEST,
+        SUITE_V8_MANIFEST,
+        SUITE_V9_MANIFEST,
+        SUITE_V10_MANIFEST,
+        SUITE_V11_MANIFEST,
+        SUITE_V12_MANIFEST,
+        SUITE_V13_MANIFEST,
+        SUITE_V14_MANIFEST,
+        SUITE_V15_MANIFEST,
+    }
+    assert digest.encode() not in raw
+    manifest = json.loads(raw)
+    assert manifest["suite_revision"] == "v16-2026-11-29"
+    assert manifest["supersedes"] == SUITE_V15_MANIFEST
+    assert "84 openings" in manifest["logical_attempts"]
+    assert manifest["status"] == "pending-review"
+    assert manifest["run_ready"] is True
+    assert manifest["solvers_launched"] is False
+    assert manifest["arms"] == [
+        "off-grok",
+        "off-opus",
+        "off-gemini",
+        "on-grok",
+        "on-opus",
+        "on-gemini",
+    ]
+    assert "X1/oracle.json" in manifest["sealed_files"]
+    assert "X2/oracle.json" in manifest["sealed_files"]
+    assert "frozen-inputs/X1/data.npz" in manifest["sealed_files"]
+    assert "frozen-inputs/X1/data.json" not in manifest["sealed_files"]
+    assert "frozen-inputs/X1/data.csv" not in manifest["sealed_files"]
+    assert "evals/l2/v2/engine_harness.py" in manifest["public_hashes"]
+    assert manifest["overhaul_tip"] == "bound-by-skill_tree_sha256"
+    assert manifest["unverified_previous_overhaul_tip"] == "41f6f4bec36c9fff8dfc5a263af460ed37424591"
+    assert manifest["skill_tree_sha256"]
+    assert "jaxs-knife/references/priors.md" in manifest["public_hashes"]
+    from v2.score_arm import skill_tree_sha256
+
+    assert manifest["skill_tree_sha256"] == skill_tree_sha256(REPO / "jaxs-knife")
+    receipt = json.loads((SUITE_V16 / "dry-receipt.json").read_text(encoding="utf-8"))
+    assert set(receipt["arms"]["on-grok"]["packs"]) >= {"X1", "X2"}
+    assert receipt["off_has_no_skill"] is True
+    assert receipt["workspace_unit"] == "pack"
+    assert receipt["openings"] == 84
+    assert receipt["skill_location"] == "<arm>/<pack>/.cursor/skills/jaxs-knife"
+    assert receipt["arms_root_outside_clone"] is True
+    assert not str(receipt["root"]).startswith(str(REPO))
+    assert receipt["skill_tree_sha256"] == manifest["skill_tree_sha256"]
+    assert receipt["tip"] == manifest["code_commit"]
+    x1 = json.loads((SUITE_V16 / "X1" / "oracle.json").read_text(encoding="utf-8"))
+    assert x1["gates"]["x2"]["fourth_standardized_moment"] > 5.0
+    binding = inspect_binding(manifest, code_root=REPO, sealed_root=SUITE_V16)
     assert binding["ok"] is True, binding["failures"]
     assert binding["failures"] == []

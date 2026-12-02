@@ -6,7 +6,7 @@ Stan cannot declare discrete parameters. Marginalize. Do not sample a latent cla
 
 Weights: `simplex[K] theta` with a Dirichlet prior.
 Likelihood: per-observation `log_mix` (or `log_sum_exp` of component `*_lpdf` terms; use `_lpdf`, not `_lupdf`).
-When component summaries matter, `ordered[K]` (or `positive_ordered`) in the program is the default: bad component R-hat with `lp__` R-hat ≈ 1 is label switching — use `ordered`.
+When component summaries matter, `ordered[K]` (or `positive_ordered`) in the program is the default: bad component R-hat with `lp__` R-hat ≈ 1 is label switching: use `ordered`.
 Sorting after sampling does not constrain the sampler.
 Post-hoc relabel only for 1-D locations.
 If only the posterior predictive matters, swapped labels are harmless.

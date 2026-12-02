@@ -15,7 +15,7 @@ PPC and pointwise `log_lik` belong in `generated quantities`, not a numpy loop a
 
 `cmdstan diagnose` reports energy and treedepth. Use it.
 
-QR, non-centered, and ordered/simplex constraints: [Stan User’s Guide — reparameterization](https://mc-stan.org/docs/stan-users-guide/reparameterization.html).
+QR, non-centered, and ordered/simplex constraints: [Stan User’s Guide - reparameterization](https://mc-stan.org/docs/stan-users-guide/reparameterization.html).
 
 nutpie does **not** run generated quantities. After nutpie NUTS, either run CmdStan `generate_quantities` on the same draws or compute PPC/`log_lik` in a second pass. Still land in ArviZ.
 
@@ -27,7 +27,7 @@ GPU density, SVI, a density Stan cannot express, or a new sampler (BlackJAX). Wr
 2. Add `log|det J|` of the constraint.
 3. Prior + likelihood on **constrained** values (same families as the Stan model).
    A prior already written on the unconstrained coordinate must **not** also
-   add `J` — that double-counts the transform.
+   add `J`: that double-counts the transform.
 4. `vmap` the observation model for GQ / PPC, including decision functionals.
 
 Enable `jax.config.update("jax_enable_x64", True)` before constructing the density. JAX defaults to float32; that degrades NUTS adaptation and tail ESS. Record the precision in the report appendix.
@@ -54,7 +54,7 @@ Stan arrays are 1-based. Build the group map **once** and reuse it for any predi
 array[N] int<lower=1, upper=J> gg;
 ```
 
-`pandas` category codes need `+ 1`. `int` slots reject float arrays — counts must be integer dtypes. An off-by-one group index can pass every convergence gate and still be the wrong pooling structure.
+`pandas` category codes need `+ 1`. `int` slots reject float arrays: counts must be integer dtypes. An off-by-one group index can pass every convergence gate and still be the wrong pooling structure.
 
 Pass feature and group names into ArviZ (`coords` / `dims` on `from_cmdstanpy` / `from_blackjax`) so reports are not `theta[0]`.
 
@@ -66,7 +66,7 @@ Pass feature and group names into ArviZ (`coords` / `dims` on `from_cmdstanpy` /
 |---|---|
 | Always | `posterior` |
 | Divergences / E-BFMI | `sample_stats.diverging` (and `energy` when present) |
-| PSIS-LOO | `log_likelihood` from GQ / `vmap` — not `_lupdf` |
+| PSIS-LOO | `log_likelihood` from GQ / `vmap`, not `_lupdf` |
 | `calibration_check.py` | `posterior_predictive` **and** `observed_data` |
 | `psense_summary` | `log_likelihood` and `log_prior` |
 | Approximation quality | `sample_stats.log_importance_ratio` (`log p − log q`) when Pathfinder, Laplace, or VI is the reported posterior |

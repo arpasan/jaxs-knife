@@ -686,7 +686,7 @@ def generate_report(
     }
     issues: List[str] = []
     if not report["convergence"]["all_ok"]:
-        issues.append("Convergence issues detected — do not interpret the posterior")
+        issues.append("Convergence issues detected: do not interpret the posterior")
     loo_pk = report["loo"].get("pareto_k", {}) if report["loo"].get("computed") else {}
     if loo_pk and not loo_pk.get("ok", True):
         n_high = loo_pk.get("n_bad", 0)
@@ -699,7 +699,7 @@ def generate_report(
         issues.append("; ".join(parts) if parts else "influential observations in LOO")
     if quality.get("required") and not quality.get("ok", False):
         issues.append(
-            "Approximation quality failed — Pathfinder, Laplace, or VI is the "
+            "Approximation quality failed: Pathfinder, Laplace, or VI is the "
             "reported posterior without a passing Pareto-k check on the "
             "importance ratios. This is not the NUTS chain floor and not "
             "LOO Pareto-k."

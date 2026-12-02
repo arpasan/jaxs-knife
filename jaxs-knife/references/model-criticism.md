@@ -11,7 +11,7 @@ Simulate data from the fitted model and compare to `y`.
 
 Do **not** reimplement the likelihood in numpy after a Stan fit.
 
-Look at shape, spread, tails, and decision-relevant functionals — not a posterior-predictive *p*-value as a hypothesis test (Vehtari BDA3 notes).
+Look at shape, spread, tails, and decision-relevant functionals, not a posterior-predictive *p*-value as a hypothesis test (Vehtari BDA3 notes).
 
 Binary or count `y`: a bar chart, a rootogram, or a calibration plot; not a KDE or LOO-PIT.
 A KDE or LOO-PIT assumes a continuous predictive distribution.
@@ -48,7 +48,7 @@ Leave-future-out, not row-wise PSIS-LOO, is the predictive score for a time-orde
 
 ## Predict at new X
 
-New covariates go through `generate_quantities` (Stan) or `vmap` (JAX) on the fitted draws. Do not rebuild a likelihood in numpy. There is no held-out scoreboard — if the user did not hold out a prediction set, do not invent one.
+New covariates go through `generate_quantities` (Stan) or `vmap` (JAX) on the fitted draws. Do not rebuild a likelihood in numpy. There is no held-out scoreboard: if the user did not hold out a prediction set, do not invent one.
 
 ## PSIS-LOO (single-model)
 
@@ -61,7 +61,7 @@ Requires pointwise `log_likelihood` on the InferenceData (Stan `log_lik` in GQ, 
 | Pareto k | Action |
 |---|---|
 | < 0.5 | Trust LOO |
-| 0.5–0.7 | Investigate those points |
+| 0.5-0.7 | Investigate those points |
 | ≥ 0.7 | K-fold; do not trust that ELPD. Moment matching needs a callable density, not a CmdStan CSV |
 
 `p_loo` ≫ parameter count → misspecification or priors too weak.

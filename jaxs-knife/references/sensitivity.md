@@ -9,7 +9,7 @@ Run a sensitivity check in two cases.
 
 Matching the words "elicited" or "decision-relevant" in a prompt is not the test. `scripts/check_diagnostics.py --informative-prior` is how a run records case 1. The flag does not detect the prior from the draws. You set it from the definition above.
 
-## Prior–likelihood conflict
+## Prior-likelihood conflict
 
 A posterior can mix, clear R-hat and ESS, and show no divergences while the prior and the likelihood disagree. The sampler reports the compromise. It does not warn. `convergence.all_ok` is not evidence that the prior and the data agree.
 
@@ -38,7 +38,7 @@ CJS > 0.05 flags sensitivity. The reported value is a derivative: the CJS distan
 | < 0.05 | < 0.05 | Robust |
 | > 0.05 | < 0.05 | Prior-driven. If the prior is the knowledge you mean, keep it and report a weaker-prior refit beside it |
 | < 0.05 | > 0.05 | Likelihood-driven; usually fine |
-| > 0.05 | > 0.05 | Potential prior–likelihood conflict (the `psense_summary` diagnosis). A regular posterior does not clear it. Report both priors |
+| > 0.05 | > 0.05 | Potential prior-likelihood conflict (the `psense_summary` diagnosis). A regular posterior does not clear it. Report both priors |
 | missing or non-finite | either | Unknown, not robust. Recompute or refit under a weaker prior |
 
 If a flagged prior is genuine domain knowledge, keep it and say so in `report.md`. If the substantive conclusion moves under a weaker prior, report both runs. The weaker run does not replace the elicited one.

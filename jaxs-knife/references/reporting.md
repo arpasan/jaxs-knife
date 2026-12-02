@@ -50,11 +50,11 @@ tracks prior scale and reintroduces an accept/reject frame.
 ## Template
 
 ````markdown
-# <Analysis Title> — Bayesian Analysis Report
+# <Analysis Title>: Bayesian Analysis Report
 
 ## Executive Summary
 
-<2–3 sentences: finding, 50% and 94% HDI, most important caveat. Lead with the substance.>
+<2-3 sentences: finding, 50% and 94% HDI, most important caveat. Lead with the substance.>
 
 ## Data and Question
 
@@ -68,7 +68,7 @@ tracks prior scale and reintroduces an accept/reject frame.
 
 ## Model Specification
 
-**Generative story.** <1–3 sentences.>
+**Generative story.** <1-3 sentences.>
 
 | Parameter | Prior | Justification |
 |-----------|-------|---------------|

@@ -1,4 +1,4 @@
-"""Decision helpers for the cycle-2 workflow gaps.
+"""Decision helpers for model diagnostics, approximation checks, and workflow gates.
 
 Pure functions. No prints. Pareto-k imports arviz-stats only when called.
 The numeric sketches (5 groups, 10 predictors, 100 ratios) are labeled

@@ -242,7 +242,7 @@ def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
                 "some parameters"
             )
             summary["convergence"] = (
-                f"Convergence is fair — flags on {params}. "
+                f"Convergence is fair: flags on {params}. "
                 "Do not trust the posterior until inspected."
             )
         elif rating == "unknown":
@@ -264,7 +264,7 @@ def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
         rating = report["calibration"]["rating"]
         diag = report["calibration"].get("diagnosis", "")
         summary["calibration"] = (
-            f"Calibration is {rating}" + (f" — {diag}." if diag else ".")
+            f"Calibration is {rating}" + (f": {diag}." if diag else ".")
         )
     if "psense" in report:
         flagged = (
@@ -279,7 +279,7 @@ def _build_summary(report: Dict[str, Any]) -> Dict[str, str]:
         if conflict:
             names = ", ".join(str(name) for name in conflict)
             summary["psense"] += (
-                f" Potential prior–likelihood conflict on {names}. "
+                f" Potential prior-likelihood conflict on {names}. "
                 "A regular posterior does not clear it."
             )
     return summary
@@ -373,7 +373,7 @@ def suggest_next_steps(
     conv = report.get("convergence", {})
     if conv.get("rating") == "unknown":
         steps.append(
-            "Convergence block is missing or empty — rating unknown. "
+            "Convergence block is missing or empty: rating unknown. "
             "Do not interpret the posterior."
         )
     elif conv.get("rating") in ("poor", "fair"):
@@ -385,25 +385,25 @@ def suggest_next_steps(
         ]
         if any("unknown" in str(p).lower() for p in params):
             steps.append(
-                "sample_stats.diverging is missing — store BlackJAX is_divergent "
+                "sample_stats.diverging is missing: store BlackJAX is_divergent "
                 "(or CmdStan divergences) on InferenceData. A missing flag is not "
                 "zero divergences. Do not interpret."
             )
         elif has_divergences:
             steps.append(
-                "Divergences detected — choose centered or non-centered from the "
+                "Divergences detected: choose centered or non-centered from the "
                 "within-group vs. between-group variance (hierarchical.md); use "
                 "constrained declarations or an explicit Jacobian; with only a few "
                 "groups, check whether the group-level scale prior should be "
                 "zero-avoiding on scientific grounds (priors.md), not as a way to "
                 "silence the sampler. Raise adapt_delta / target_accept to "
-                "0.95–0.99 only if divergences are about 1% or less; above that, "
+                "0.95-0.99 only if divergences are about 1% or less; above that, "
                 "fix the geometry. Do not interpret until divergences are gone."
             )
         if named_params:
             preview = ", ".join(named_params[:3])
             steps.append(
-                f"R-hat or ESS flags on {preview} — more draws, Pathfinder as NUTS "
+                f"R-hat or ESS flags on {preview}: more draws, Pathfinder as NUTS "
                 "init (label Pathfinder as approximation), or check multimodality "
                 "with az.plot_rank / pair plots."
             )
@@ -421,18 +421,18 @@ def suggest_next_steps(
     elif cal.get("rating") == "poor":
         if "over-confident" in diag:
             steps.append(
-                "Calibration is over-confident — likelihood too narrow. "
+                "Calibration is over-confident: likelihood too narrow. "
                 "Student-t for heavy tails, neg_binomial for overdispersed counts, "
                 "or hierarchical variance if groups differ."
             )
         else:
             steps.append(
-                "Calibration failed — re-examine the likelihood and prior predictive "
+                "Calibration failed: re-examine the likelihood and prior predictive "
                 "range before interpreting posteriors."
             )
     elif cal.get("rating") == "fair":
         steps.append(
-            "Calibration is fair — consider a heavier-tailed likelihood or a "
+            "Calibration is fair: consider a heavier-tailed likelihood or a "
             "sensitivity check on influential observations."
         )
 
@@ -444,7 +444,7 @@ def suggest_next_steps(
     if loo_rating == "poor":
         if n_high:
             steps.append(
-                "LOO Pareto-k > 0.7 — inspect those points; consider Student-t "
+                "LOO Pareto-k > 0.7: inspect those points; consider Student-t "
                 "or K-fold. Moment matching needs a callable log density, not a "
                 "CmdStan CSV. Use az.loo(..., pointwise=True)."
             )
@@ -454,16 +454,16 @@ def suggest_next_steps(
                 "(non-finite Pareto-k). Fix convergence first."
             )
         if not n_high and not n_nonfinite:
-            steps.append("LOO flags a problem — inspect pointwise Pareto-k.")
+            steps.append("LOO flags a problem: inspect pointwise Pareto-k.")
     elif loo_rating == "fair":
         steps.append(
-            "LOO Pareto-k between 0.5 and 0.7 — identify the points; "
+            "LOO Pareto-k between 0.5 and 0.7: identify the points; "
             "consider a robust likelihood if they are tail-heavy."
         )
 
     if not report.get("posterior_predictive", {}).get("available", True):
         steps.append(
-            "No posterior_predictive group — add generated quantities (Stan) or "
+            "No posterior_predictive group: add generated quantities (Stan) or "
             "vmap the observation model (JAX). Do not rewrite the likelihood in numpy."
         )
 
@@ -498,7 +498,7 @@ def suggest_next_steps(
     if conflict:
         names = ", ".join(str(name) for name in conflict)
         steps.append(
-            f"Potential prior–likelihood conflict on {names}. The posterior can look "
+            f"Potential prior-likelihood conflict on {names}. The posterior can look "
             "regular and still be a compromise between a prior and a likelihood "
             "that disagree. Report the posterior under the informative prior "
             "and under a weaker prior that still rules out nonsense. Do not "
@@ -514,7 +514,7 @@ def suggest_next_steps(
     elif ps.get("rating") == "moderate sensitivity":
         flagged = ", ".join(ps.get("flagged_params", []))
         steps.append(
-            f"Moderate prior sensitivity on {flagged} — note in the report."
+            f"Moderate prior sensitivity on {flagged}: note in the report."
         )
 
     if informative_prior is True and _psense_not_computed(report):
@@ -527,7 +527,7 @@ def suggest_next_steps(
         )
     elif not steps:
         steps.append(
-            "All diagnostics are within acceptable bounds — proceed to "
+            "All diagnostics are within acceptable bounds: proceed to "
             "interpretation. Use probability language; document assumptions."
         )
         if report.get("psense", {}).get("rating") == "not computed":

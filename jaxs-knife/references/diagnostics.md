@@ -17,7 +17,7 @@ When the fit is CmdStan, also run `fit.diagnose()` / `cmdstan diagnose` for ener
 | R-hat | Action |
 |---|---|
 | ≤ 1.01 | Proceed |
-| 1.01–1.05 | Investigate first (pairs, init, multimodality, identification); more draws only if slow but unimodal |
+| 1.01-1.05 | Investigate first (pairs, init, multimodality, identification); more draws only if slow but unimodal |
 | > 1.05 | Do not use the posterior |
 
 ## ESS
@@ -34,11 +34,11 @@ Gate ESS on the interval you print (tail ESS for a 94% HDI), not only a global c
 
 ## Divergences
 
-Even a few can bias the posterior. Refuse to interpret. Non-centered; constrained declaration; `adapt_delta` / `target_accept` 0.95–0.99 only if divergences are ≲1%. Above that, fix geometry.
+Even a few can bias the posterior. Refuse to interpret. Non-centered; constrained declaration; `adapt_delta` / `target_accept` 0.95-0.99 only if divergences are ≲1%. Above that, fix geometry.
 
 ## Energy (E-BFMI) and treedepth
 
-E-BFMI < 0.3: indicates poor momentum exploration — usually a funnel or heavy tails. Treedepth saturation: the integrator is hitting the cap; fix geometry before raising `max_treedepth`.
+E-BFMI < 0.3: indicates poor momentum exploration: usually a funnel or heavy tails. Treedepth saturation: the integrator is hitting the cap; fix geometry before raising `max_treedepth`.
 
 ## Visuals
 

@@ -17,12 +17,12 @@ Compare ELPD only on the same `y`: transformed `y` needs a log-Jacobian; discret
 | ΔELPD vs dSE | Action |
 |---|---|
 | < 2 × dSE | Indistinguishable: LOO can't choose; keep the model the estimand needs; report both or stack |
-| 2–4 × dSE | Moderate; use domain knowledge |
+| 2-4 × dSE | Moderate; use domain knowledge |
 | > 4 × dSE | Stronger evidence for the better ELPD |
 
 The normal approximation to ΔELPD is unreliable when |Δ| < 4, under misspecification, or at small n (Sivula et al.).
 
-If Pareto-k is bad, do not compare ELPDs. Fix the model or use K-fold. Moment matching needs a callable log density and unconstrained draws — a CmdStanPy CSV does not carry those. On the Stan path, K-fold is the actionable next step.
+If Pareto-k is bad, do not compare ELPDs. Fix the model or use K-fold. Moment matching needs a callable log density and unconstrained draws: a CmdStanPy CSV does not carry those. On the Stan path, K-fold is the actionable next step.
 
 **Stacking** when there is no winner (Yao, Vehtari, Simpson, and Gelman, 2018). Report weights, not a spurious winner.
 

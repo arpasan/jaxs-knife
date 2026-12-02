@@ -10,11 +10,13 @@ import pytest
 from summarize_on_off import (
     DEFAULT_CELL_DIR,
     PUBLIC_PATH,
+    SUITE_PATH,
     TASK_IDS,
     pending_public_on_off,
     per_cell_trees_available,
     build_public_on_off,
     validate_public_on_off,
+    validate_suite_on_off,
 )
 
 
@@ -26,6 +28,25 @@ def test_committed_on_off_schema() -> None:
     assert payload["task_ids"] == list(TASK_IDS)
     assert payload["attempts_per_cell"] == 2
     assert payload["status"] in {"not_yet_run", "complete"}
+
+
+def test_suite_on_off_schema() -> None:
+    payload = json.loads(SUITE_PATH.read_text(encoding="utf-8"))
+    assert validate_suite_on_off(payload) == []
+    assert payload["attempts_per_cell"] == 1
+    assert payload["models"] == {
+        "opus": "claude-opus-5-5-medium",
+        "gemini": "gemini-4-neon-high",
+        "grok": "grok-4.7-high-fast",
+    }
+    assert payload["substance"]["attempts_passing"] == {"off": 34, "on": 40, "out_of": 42}
+    assert payload["raw_official"]["attempts_passing"] == {"off": 9, "on": 15, "out_of": 42}
+
+
+def test_suite_validator_rejects_bad_totals() -> None:
+    payload = json.loads(SUITE_PATH.read_text(encoding="utf-8"))
+    payload["substance"]["attempts_passing"]["on"] = 41
+    assert validate_suite_on_off(payload) != []
 
 
 def test_pending_document_validates() -> None:

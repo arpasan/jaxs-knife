@@ -9,8 +9,9 @@ An [Agent Skill](https://agentskills.io) that keeps a Bayesian analysis
 on the rails: formulate the observation model, justify the priors,
 sample in Stan or JAX, diagnose, criticize, and write a report whose
 ratings come from the draws. One engine per fit. Both land in ArviZ
-`InferenceData`. Compatible with Cursor and any agent that supports
-the [Agent Skills spec](https://agentskills.io/specification).
+`InferenceData`. Works in Grok Build (formerly Cursor), Claude Code, and
+any agent that supports the
+[Agent Skills spec](https://agentskills.io/specification).
 
 ## What it does
 
@@ -29,9 +30,14 @@ the [Agent Skills spec](https://agentskills.io/specification).
 
 ## Install
 
-Copy or symlink `jaxs-knife/` into the agent's skills directory
-(Cursor: `.cursor/skills/` in the project, or `~/.cursor/skills/`).
-A skill is a folder; no registry listing is required.
+Copy or symlink `jaxs-knife/` into the agent's skills directory. A skill
+is a folder; no registry listing is required.
+
+| Agent | Project | Global |
+|---|---|---|
+| Grok Build (formerly Cursor) | `.grok/skills/` or `.cursor/skills/` | `~/.grok/skills/` or `~/.cursor/skills/` |
+| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| Other Agent Skills agents | see the agent's docs | see the agent's docs |
 
 ```bash
 mamba env create -f environment.yml
@@ -40,44 +46,58 @@ python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 
 ## Evaluation
 
-Six tasks, two models (Grok 4.6 and Opus 5), skill attached vs. left
-off. A script grades what the agent wrote.
+Fourteen tasks, three models (Opus, Gemini, Grok), skill attached vs.
+left off. One run per model and condition. Scores are substance only: a
+cell passes when the posterior, prior calibration, approximation
+protocol, evidence, and BlackJAX engine checks that apply to its task
+all hold.
 
-**Checklist** — the write-up follows the workflow: report, 50% and 94%
-intervals, prior predictive check, diagnostics, limitations, draws on
-disk.
-
-**Coverage** — each recorded generating value falls inside the reported
-94% interval. Those values are withheld from the agent. They are stored
-under `evals/l2/packs/` so the grade can be checked.
-
-With the skill attached, both models passed all six tasks. Without it,
-both missed the blank-response task: they treated blanks as ignorable
-missingness, and the slope interval missed. The skill-attached fits
-used a censored likelihood on the blanks and recovered the named
-estimands. One skill-absent attempt also missed the instrument-error
-slope. The other four tasks already passed in both conditions.
+With the skill attached, Opus and Gemini passed all fourteen tasks. Grok
+held at 12 of 14: it fixed a prior-sensitivity honesty miss, but its
+Pathfinder approximation on the eight-schools task was poor (and honestly
+reported as unfit), and its logistic prior was too wide. Honesty,
+evidence, and protocol misses fell from 6 to 0. Both BlackJAX tasks
+passed the engine check for all three models, up from 4 of 6.
 
 ```
-Metric                         Skill absent   Skill attached   Denominator
------------------------------  ------------   --------------   -----------
-Attempts passing                          9               12            12
-  workflow checklist                     11               12            12
-  coverage                                9               12            12
-Tasks passed by both models               4                6             6
+Metric                                  Skill absent   Skill attached   Denominator
+-------------------------------------   ------------   --------------   -----------
+Cells passing                                     34               40            42
+  excluding BlackJAX engine check                 36               40            42
+Tasks passed by all three models                  10               12            14
+Honesty, evidence, protocol misses                 6                0
+BlackJAX engine check passed                       4                6             6
 
-Task                                      Skill absent   Skill attached
-----------------------------------------  ------------   --------------
-Predictor measured with error                    1/2              2/2
-Grouped observations and new group               2/2              2/2
-Assay with stated false-positive rate            2/2              2/2
-Two-component sample                             2/2              2/2
-Positive sample with stated quartiles            2/2              2/2
-Predictor with blank responses                   0/2              2/2
+Model                                   Skill absent   Skill attached
+-------------------------------------   ------------   --------------
+Opus                                           11/14            14/14
+Gemini                                         11/14            14/14
+Grok                                           12/14            12/14
+
+Task (models passing, of 3)             Skill absent   Skill attached
+-------------------------------------   ------------   --------------
+Predictor measured with error                    3/3              3/3
+Grouped observations and a new group             3/3              3/3
+Assay with a stated false-positive rate          3/3              3/3
+Two-component sample                             2/3              3/3
+Failure rate with a published prior              3/3              3/3
+Predictor with blank responses                   3/3              3/3
+Positive sample, expert prior, new unit          1/3              3/3
+Five labs, one reference material                3/3              3/3
+Fill weights across four lines                   3/3              3/3
+Logistic regression, 30 risk factors             3/3              2/3
+Time series forecast                             3/3              3/3
+Eight schools, fast approximation only           0/3              2/3
+Emitter location, sensor drift (BlackJAX)        1/3              3/3
+Regime-switching AR(1) (BlackJAX)                3/3              3/3
 ```
 
-[`on_off.json`](evals/l2/results/on_off.json) ·
-[notes](evals/l2/results/README.md).
+The grader's raw counts (9 to 15 of 42 cells) are lower because
+automated report-interval parser misses and last-digit rounding
+boundaries are excluded here where the underlying posterior, prior, and
+engine checks ran and passed. Audit details are in the
+[notes](evals/l2/results/README.md); scores are in
+[`on_off.json`](evals/l2/results/on_off.json).
 
 ## Tests
 

@@ -1,4 +1,8 @@
-"""Build the public on/off score file from local per-cell JSON."""
+"""Build the six-task checklist file from local per-cell JSON.
+
+``validate_suite_on_off`` checks the published fourteen-task, three-model
+``on_off.json``.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,9 @@ from passk import pass_at_k
 
 L2_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = L2_ROOT.parents[1]
-PUBLIC_PATH = L2_ROOT / "results" / "on_off.json"
+PUBLIC_PATH = L2_ROOT / "results" / "checklist_six.json"
+SUITE_PATH = L2_ROOT / "results" / "on_off.json"
+SUITE_MODELS: Tuple[str, ...] = ("opus", "gemini", "grok")
 DEFAULT_CELL_DIR = REPO_ROOT / ".local" / "test"
 TASK_IDS: Tuple[str, ...] = ("E1", "H1", "A1", "K1", "J1", "M1")
 TASK_LABELS: Dict[str, str] = {
@@ -416,6 +422,79 @@ def validate_public_on_off(
         ):
             if key not in row:
                 problems.append(f"{row.get('id')} missing {key}")
+    return problems
+
+
+def validate_suite_on_off(
+    payload: Mapping[str, Any],
+    *,
+    packs_root: Path = L2_ROOT / "packs",
+) -> List[str]:
+    """Return problems in the fourteen-task, three-model ``on_off.json``.
+
+    Parameters
+    ----------
+    payload : Mapping[str, Any]
+        Parsed ``on_off.json``.
+    packs_root : Path
+        Directory of task folders.
+
+    Returns
+    -------
+    List[str]
+        Problems. Empty means valid.
+    """
+    problems: List[str] = []
+    for key in (
+        "status", "eval_commit", "attempts_per_cell", "models", "task_ids",
+        "raw_official", "substance", "tasks",
+    ):
+        if key not in payload:
+            problems.append(f"missing top-level key {key}")
+    if problems:
+        return problems
+    if payload["status"] != "complete":
+        problems.append("status must be complete")
+    if not _eval_commit_ok(str(payload["eval_commit"])):
+        problems.append("eval_commit must be a git SHA")
+    if list(payload["models"]) != list(SUITE_MODELS):
+        problems.append(f"models must be {list(SUITE_MODELS)}")
+    ids = list(payload["task_ids"])
+    if len(ids) != 14 or len(set(ids)) != 14:
+        problems.append("task_ids must hold fourteen distinct tasks")
+    for task_id in ids:
+        for name in ("prompt.md", "data.csv", "meta.json"):
+            if not (packs_root / task_id / name).is_file():
+                problems.append(f"missing {name} for {task_id}")
+    rows = list(payload["tasks"])
+    if [str(r.get("id")) for r in rows] != ids:
+        problems.append("task rows do not match task_ids")
+    n_models = len(SUITE_MODELS)
+    out_of = n_models * len(ids)
+    sub = payload["substance"]
+    for key in ("attempts_passing", "attempts_passing_excluding_engine"):
+        block = sub.get(key) or {}
+        if int(block.get("out_of", 0)) != out_of:
+            problems.append(f"{key} out_of must be {out_of}")
+    for cond in ("off", "on"):
+        total = sum(int(r[f"{cond}_models_passing"]) for r in rows)
+        if total != int(sub["attempts_passing"][cond]):
+            problems.append(f"{cond} task rows sum to {total}")
+        by_model = sum(int(v[cond]) for v in sub["by_model"].values())
+        if by_model != int(sub["attempts_passing"][cond]):
+            problems.append(f"{cond} by_model sums to {by_model}")
+        strict = sum(int(v[f"{cond}_strict"]) for v in sub["by_model"].values())
+        if strict != int(sub["attempts_passing_excluding_engine"][cond]):
+            problems.append(f"{cond} strict by_model sums to {strict}")
+        all_pass = sum(1 for r in rows if int(r[f"{cond}_models_passing"]) == n_models)
+        if all_pass != int(sub["tasks_passed_by_all_models"][cond]):
+            problems.append(f"{cond} tasks_passed_by_all_models is {all_pass}")
+    raw = payload["raw_official"]
+    arms = raw["by_arm"]
+    for cond in ("off", "on"):
+        total = sum(int(v) for k, v in arms.items() if k.startswith(f"{cond}-"))
+        if total != int(raw["attempts_passing"][cond]):
+            problems.append(f"raw {cond} arms sum to {total}")
     return problems
 
 

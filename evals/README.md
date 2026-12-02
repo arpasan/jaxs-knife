@@ -32,15 +32,18 @@ gitignored.
 
 ## Tasks and prompts
 
-`evals/l2/packs/` holds the six isolated tasks (E1, H1, A1, K1, J1, M1).
-Each folder contains `prompt.md` and `data.csv`. Generating values live
-in `meta.json` and are not copied into an agent workspace. The packs
-are not copied into the skill.
+`evals/l2/packs/` holds the fourteen isolated tasks. Each folder contains
+`prompt.md` and `data.csv`. Generating values live in `meta.json` and are
+not copied into an agent workspace. The packs are not copied into the
+skill.
 
 ## Protocol
 
-The suite is 24 jobs: six packs, off then on, Grok 4.7 and Opus 5.5.
-The trigger grader is outside Δ (score change attribution). Infra
-errors are rerun and are not counted. Pin the model and the judge.
-A should-not-trigger case goes in an existing pack. No new packs
-this cycle. Flag 1.0/1.0 cells. Bash goes in `--allow-tools`.
+The suite is 84 cells: fourteen tasks, skill absent then attached, three
+models (Opus, Gemini, Grok). Two tasks run inference in JAX with BlackJAX
+and are scored on the engine as well as the posterior. Scoring is
+substance only: posterior accuracy, prior calibration, approximation
+protocol, evidence, and engine checks. Infra errors are rerun and are
+not counted. Pin the model and the judge. Bash goes in `--allow-tools`.
+Scores and audit notes: [`evals/l2/results/`](l2/results/README.md).
+Design: [`evals/l2/PROTOCOL.md`](l2/PROTOCOL.md).

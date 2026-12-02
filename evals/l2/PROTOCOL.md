@@ -1,3 +1,5 @@
+> Historical note: this protocol was written for the earlier six-task cycle. The current suite is fourteen tasks and three models; see [results/README.md](results/README.md).
+
 # Isolated skill evaluation
 
 ## Suite v15 — supersedes the 24-job headline below

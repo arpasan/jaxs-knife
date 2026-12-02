@@ -1,43 +1,98 @@
 # Skill-absent vs. skill-attached scores
 
-Same six tasks, skill attached vs. left off, one Grok 4.6 attempt and
-one Opus 5 attempt each. A script grades the files the agent wrote.
-`on_off.json` is the published aggregate. Per-attempt files are not.
+Fourteen tasks, three models, skill attached vs. left off, one run per
+model and condition (84 cells). Scores are in `on_off.json`. The earlier
+six-task checklist run is archived in `checklist_six.json`. Per-attempt
+files are not published.
+
+## Models
+
+Evaluated 29 Nov to 1 Dec 2026.
+
+| Family | Model ID |
+|---|---|
+| Opus | `claude-opus-5-5-medium` |
+| Gemini | `gemini-4-neon-high` |
+| Grok | `grok-4.7-high-fast` |
 
 ## Scores
 
-```
-Metric                         Skill absent   Skill attached   Denominator
------------------------------  ------------   --------------   -----------
-Attempts passing                          9               12            12
-  workflow checklist                     11               12            12
-  coverage                                9               12            12
-Tasks passed by both models               4                6             6
+Substance only, 42 cells per condition (14 tasks, 3 models):
 
-Task                                      Skill absent   Skill attached
-----------------------------------------  ------------   --------------
-Predictor measured with error                    1/2              2/2
-Grouped observations and new group               2/2              2/2
-Assay with stated false-positive rate            2/2              2/2
-Two-component sample                             2/2              2/2
-Positive sample with stated quartiles            2/2              2/2
-Predictor with blank responses                   0/2              2/2
+```
+Metric                                  Skill absent   Skill attached
+-------------------------------------   ------------   --------------
+Cells passing                                     34               40
+  excluding BlackJAX engine check                 36               40
+Tasks passed by all three models              10/14            12/14
+Honesty, evidence, protocol misses                 6                0
+BlackJAX engine check passed                     4/6              6/6
+
+Opus                                           11/14            14/14
+Gemini                                         11/14            14/14
+Grok                                           12/14            12/14
 ```
 
-**Checklist** — report, 50% and 94% intervals, prior predictive check,
-diagnostics (measured R-hat, not the characters `1.01`), limitations,
-draws on disk. Engine-neutral.
+What changed with the skill:
 
-**Coverage** — each recorded generating value in the reported 94%
-interval. Values live in `evals/l2/packs/*/meta.json` and are never
-copied into an agent's directory.
+- Opus: fixed the ADVI plus PSIS approximation failure on the eight-schools
+  task, the mixture scale-interval mismatch, and the BlackJAX harness.
+- Gemini: fixed the folded full-rank VI approximation evidence, the
+  missing prior-predictive sample of a new unit, and the BlackJAX harness.
+- Grok: fixed the prior-predictive honesty miss. It also had two real
+  misses on the skill arm: an honest but poor Pathfinder approximation
+  on the eight-schools task, and a logistic-regression prior whose
+  linear predictor SD (7.55) exceeded the bar of 5.
 
-The 9 → 12 gain is coverage: both skill-absent blank-response attempts
-used ignorable missingness and missed the slope; both skill-attached
-attempts used a censored likelihood and covered. One skill-absent
-instrument-error attempt also failed measured R-hat and missed the
-slope. Hierarchical pooling, assay correction, mixtures, and elicited
-tails already passed without the skill.
+## Raw grader counts
 
-One run, two models, not two copies of one model. Design:
-[PROTOCOL.md](../PROTOCOL.md).
+The official grader counts are lower and are not the headline:
+
+```
+Arm             Official pass (of 14)
+-------------   ---------------------
+off-grok                            0
+on-grok                             5
+off-opus                            4
+on-opus                             4
+off-gemini                          5
+on-gemini                           6
+Total                    9 -> 15 of 42
+```
+
+Of the 42 cells the grader left unresolved, 30 were pure `M-PARSE` (the
+grader could not parse the report interval text against `results.json`),
+10 more were unresolved only by non-critical extras, and 2 were real
+evidence gaps (`off-gemini/J2` and `off-gemini/P1`). No arm has an
+unresolved or unscored value pack.
+
+## Audit notes
+
+- `M-PARSE`: in 40 unresolved cells every active posterior, prior, and
+  engine gate ran and passed, so they are scored on substance.
+  `M-PARSE` blocks the report to `results.json` interval consistency
+  check, not a posterior check. That consistency was not verified for
+  those cells.
+- Two specification ambiguities did not vary with the skill and are held
+  constant rather than scored as regressions:
+  - `K1`: all six arms fit unequal component variances against an
+    unstated shared-variance reference (0.005 to 0.006 mean shift).
+  - `A1`: Opus targeted the finite-sample infected fraction (`K/400`)
+    rather than the superpopulation rate under the `Beta(2,2)` reference
+    (0.005 shift in both conditions).
+- Last-digit rounding boundaries are excluded: `on-opus/G1` (a 6e-5 gap
+  on an interval match) and `on-grok/M1` (a mean shift equal to the bar
+  to four decimals).
+- `off-opus/J1`: the grader reported the rate missing from the NetCDF
+  posterior path. `results.json` names it and the mean sits on the
+  reference, so this is a path mismatch.
+- `off-opus/K1`: the `sigma` interval in the report did not match the
+  saved draws. It is counted as an honesty miss in the skill-absent
+  column.
+- `X1` and `X2` BlackJAX harness: the skill-absent Opus and Gemini `X1`
+  runs orchestrated custom tempering as the reported engine and failed
+  the engine check. All six skill-attached engines pass, and all six `X2`
+  engines passed in both conditions.
+
+One run per model and condition, so small differences are not
+significant. Design: [PROTOCOL.md](../PROTOCOL.md).

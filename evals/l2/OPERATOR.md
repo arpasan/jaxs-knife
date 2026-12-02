@@ -1,3 +1,5 @@
+> Historical note: this checklist was written for the earlier six-task cycle. The current suite is fourteen tasks and three models; see [results/README.md](results/README.md).
+
 # Operator checklist
 
 ## Cycle 2 preflight — HOLD, not run-ready

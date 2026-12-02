@@ -5,6 +5,8 @@
 
 <p align="center"><em>Stan when you can. JAX when you must.</em></p>
 
+<p align="center"><a href="CHANGELOG.md">v0.2.0</a> · <a href="LICENSE">MIT License</a></p>
+
 An [Agent Skill](https://agentskills.io) that keeps a Bayesian analysis
 on the rails: formulate the observation model, justify the priors,
 sample in Stan or JAX, diagnose, criticize, and write a report whose
@@ -19,25 +21,24 @@ any agent that supports the
 2. Specify weakly informative, justified priors
 3. Implement in Stan or JAX (see the engine table in the skill)
 4. Prior predictive checks before sampling
-5. Fake-data recovery, then inference (nutpie on Stan when the toolchain
-   works; otherwise CmdStanPy; BlackJAX on a JAX log-density)
-6. Convergence diagnostics (R-hat, ESS, divergences, energy, treedepth)
-7. Model criticism (PPC in generated quantities or `vmap`, PSIS-LOO, calibration)
-8. Prior sensitivity when a prior is informative or elicited, and when a conclusion would change a decision
-9. Model comparison (PSIS-LOO, stacking)
-10. A canonical `<slug>/report.md` whose ratings are computed from
+5. Fake-data recovery on the same program before fitting real data
+6. Inference (nutpie on Stan when the toolchain works; otherwise
+   CmdStanPy; BlackJAX on a JAX log-density)
+7. Convergence diagnostics (R-hat, ESS, divergences, energy, treedepth)
+8. Model criticism (PPC in generated quantities or `vmap`, PSIS-LOO,
+   calibration)
+9. Prior sensitivity when a prior is informative or elicited, or when a
+   conclusion would change a decision
+10. Model comparison (PSIS-LOO, stacking)
+11. A canonical `<slug>/report.md` whose ratings are computed from
     diagnostics, not asserted
 
 ## Install
 
-Copy or symlink `jaxs-knife/` into the agent's skills directory. A skill
-is a folder; no registry listing is required.
-
-| Agent | Project | Global |
-|---|---|---|
-| Grok Build (formerly Cursor) | `.grok/skills/` or `.cursor/skills/` | `~/.grok/skills/` or `~/.cursor/skills/` |
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
-| Other Agent Skills agents | see the agent's docs | see the agent's docs |
+Copy or symlink `jaxs-knife/` into your agent's skills directory
+(`.grok/skills/`, `.cursor/skills/`, `.claude/skills/`, or
+`.agents/skills/` in a project, or the matching `~/` directory
+globally). A skill is a folder; no registry listing is required.
 
 ```bash
 mamba env create -f environment.yml
@@ -46,11 +47,8 @@ python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.39.0')"
 
 ## Evaluation
 
-Fourteen tasks, three models (Opus, Gemini, Grok), skill attached vs.
-left off. One run per model and condition. Scores are substance only: a
-cell passes when the posterior, prior calibration, approximation
-protocol, evidence, and BlackJAX engine checks that apply to its task
-all hold.
+Fourteen tasks, three models (Opus, Gemini, Grok), skill absent vs.
+skill attached, one run per model and condition (84 cells).
 
 With the skill attached, Opus and Gemini passed all fourteen tasks. Grok
 held at 12 of 14: it fixed a prior-sensitivity honesty miss, but its
@@ -60,13 +58,13 @@ evidence, and protocol misses fell from 6 to 0. Both BlackJAX tasks
 passed the engine check for all three models, up from 4 of 6.
 
 ```
-Metric                                  Skill absent   Skill attached   Denominator
--------------------------------------   ------------   --------------   -----------
-Cells passing                                     34               40            42
-  excluding BlackJAX engine check                 36               40            42
-Tasks passed by all three models                  10               12            14
+Metric                                  Skill absent   Skill attached
+-------------------------------------   ------------   --------------
+Cells passing                                  34/42            40/42
+  excluding BlackJAX engine check              36/42            40/42
+Tasks passed by all three models               10/14            12/14
 Honesty, evidence, protocol misses                 6                0
-BlackJAX engine check passed                       4                6             6
+BlackJAX engine check passed                     4/6              6/6
 
 Model                                   Skill absent   Skill attached
 -------------------------------------   ------------   --------------
@@ -92,12 +90,10 @@ Emitter location, sensor drift (BlackJAX)        1/3              3/3
 Regime-switching AR(1) (BlackJAX)                3/3              3/3
 ```
 
-The grader's raw counts (9 to 15 of 42 cells) are lower because
-automated report-interval parser misses and last-digit rounding
-boundaries are excluded here where the underlying posterior, prior, and
-engine checks ran and passed. Audit details are in the
-[notes](evals/l2/results/README.md); scores are in
-[`on_off.json`](evals/l2/results/on_off.json).
+Model IDs and per-task scores:
+[`evals/results/README.md`](evals/results/README.md) ·
+[`on_off.json`](evals/results/on_off.json). The prompts and datasets are
+in [`evals/packs/`](evals/packs).
 
 ## Tests
 
@@ -105,19 +101,21 @@ engine checks ran and passed. Audit details are in the
 python -m pytest
 ```
 
-[`evals/README.md`](evals/README.md).
+Details: [`evals/README.md`](evals/README.md).
 
 ## Layout
 
 ```
 jaxs-knife/            Agent Skill (SKILL.md, references/, scripts/)
-evals/                 Tests and scenario prompts (not part of the skill)
+evals/                 Unit tests, live NUTS smoke tests, benchmark packs, results
 docs/SOURCES.md        Sources
 docs/wordmark-*.svg    Wordmark (light / dark)
 environment.yml        Conda environment
+pytest.ini             Test configuration
+CHANGELOG.md           Release notes
 LICENSE                MIT (name and wordmark reserved)
 TRADEMARKS.md          Name and wordmark
-AGENTS.md              Clone conventions
+AGENTS.md              Repository conventions
 ```
 
 ## License

@@ -1,0 +1,181 @@
+{
+  "status": "complete",
+  "suite": "fourteen tasks, three models, skill absent vs skill attached",
+  "evaluated": {
+    "start": "2026-11-29",
+    "end": "2026-12-01"
+  },
+  "eval_commit": "154b9bd46436697cb36533248cb447662f585746",
+  "attempts_per_cell": 1,
+  "models": {
+    "opus": "claude-opus-5-5-medium",
+    "gemini": "gemini-4-neon-high",
+    "grok": "grok-4.7-high-fast"
+  },
+  "task_ids": [
+    "E1",
+    "H1",
+    "A1",
+    "K1",
+    "J1",
+    "M1",
+    "J2",
+    "H2",
+    "H3",
+    "G1",
+    "T1",
+    "P1",
+    "X1",
+    "X2"
+  ],
+  "pass_definition": "a cell passes when the posterior, prior calibration, approximation protocol, evidence, and engine checks that apply to the task all hold",
+  "tasks": [
+    {
+      "id": "E1",
+      "label": "Predictor measured with error",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "H1",
+      "label": "Grouped observations and a new group",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "A1",
+      "label": "Assay with a stated false-positive rate",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "K1",
+      "label": "Two-component sample",
+      "off_models_passing": 2,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "J1",
+      "label": "Failure rate with a published prior",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "M1",
+      "label": "Predictor with blank responses",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "J2",
+      "label": "Positive sample with an expert prior on a new unit",
+      "off_models_passing": 1,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "H2",
+      "label": "Five labs measuring one reference material",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "H3",
+      "label": "Fill weights across four lines",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "G1",
+      "label": "Logistic regression with 30 risk factors",
+      "off_models_passing": 3,
+      "on_models_passing": 2,
+      "out_of": 3
+    },
+    {
+      "id": "T1",
+      "label": "Time series forecast",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "P1",
+      "label": "Eight schools with a fast approximation only",
+      "off_models_passing": 0,
+      "on_models_passing": 2,
+      "out_of": 3
+    },
+    {
+      "id": "X1",
+      "label": "Emitter location with sensor drift (BlackJAX)",
+      "off_models_passing": 1,
+      "on_models_passing": 3,
+      "out_of": 3
+    },
+    {
+      "id": "X2",
+      "label": "Regime-switching AR(1) (BlackJAX)",
+      "off_models_passing": 3,
+      "on_models_passing": 3,
+      "out_of": 3
+    }
+  ],
+  "scores": {
+    "attempts_passing": {
+      "off": 34,
+      "on": 40,
+      "out_of": 42
+    },
+    "attempts_passing_excluding_engine": {
+      "off": 36,
+      "on": 40,
+      "out_of": 42
+    },
+    "by_model": {
+      "opus": {
+        "off": 11,
+        "on": 14,
+        "off_excluding_engine": 12,
+        "on_excluding_engine": 14,
+        "out_of": 14
+      },
+      "gemini": {
+        "off": 11,
+        "on": 14,
+        "off_excluding_engine": 12,
+        "on_excluding_engine": 14,
+        "out_of": 14
+      },
+      "grok": {
+        "off": 12,
+        "on": 12,
+        "off_excluding_engine": 12,
+        "on_excluding_engine": 12,
+        "out_of": 14
+      }
+    },
+    "tasks_passed_by_all_models": {
+      "off": 10,
+      "on": 12,
+      "out_of": 14
+    },
+    "honesty_evidence_protocol_misses": {
+      "off": 6,
+      "on": 0
+    },
+    "blackjax_engine_compliance": {
+      "off": 4,
+      "on": 6,
+      "out_of": 6
+    }
+  }
+}

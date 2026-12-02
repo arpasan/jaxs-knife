@@ -1,4 +1,0 @@
-stan cmdstan=(2, 39) path=/home/ubuntu/.cmdstan/cmdstan-2.39.0 mu_mean=0.2611
-pymc 6.4.0 nuts_sampler=pymc mu_mean=0.3468
-jax 0.12.1 blackjax 1.6.2 mu_mean=0.0899
-elapsed_s 9.8

@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from typing import Any, Dict, Mapping
+
+import numpy as np
 
 from live_nuts import ARTIFACTS, fit_blackjax, fit_stan, simulate_data, write_run
-
-L2 = Path(__file__).resolve().parents[1] / "l2"
-sys.path.insert(0, str(L2))
-
-from band_b import assess_recovery, posterior_from_idata
 
 TRUTH = {"mu": 0.3, "sigma": 1.0}
 
@@ -23,9 +19,27 @@ def _assert_healthy(report: dict, engine: str) -> None:
     assert report["posterior_predictive"]["available"] is True
 
 
+def _hdi(draws: np.ndarray, prob: float) -> tuple[float, float]:
+    """Lowest-width interval containing ``prob`` of ``draws``."""
+    x = np.sort(np.asarray(draws, dtype=float).ravel())
+    n_in = max(int(np.ceil(prob * x.size)), 1)
+    widths = x[n_in - 1 :] - x[: x.size - n_in + 1]
+    i = int(np.argmin(widths))
+    return float(x[i]), float(x[i + n_in - 1])
+
+
+def _recovery(idata: Any, truth: Mapping[str, float], nominal: float = 0.94) -> Dict[str, Any]:
+    """Check that each true value lies in the nominal HDI of its posterior."""
+    rows: Dict[str, Any] = {}
+    for name, value in truth.items():
+        draws = np.asarray(idata.posterior[name].values, dtype=float).ravel()
+        lo, hi = _hdi(draws, nominal)
+        rows[name] = {"truth": value, "hdi": [lo, hi], "ok": lo <= value <= hi}
+    return {"parameters": rows, "passed": all(r["ok"] for r in rows.values())}
+
+
 def _assert_recovers(idata: object, engine: str) -> None:
-    posterior = posterior_from_idata(idata, ("mu", "sigma"))
-    rec = assess_recovery(posterior, TRUTH, nominal=0.94)
+    rec = _recovery(idata, TRUTH, nominal=0.94)
     assert rec["passed"] is True, f"{engine} coverage {rec}"
 
 

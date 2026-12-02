@@ -33,13 +33,5 @@ bridgestan-*/
 evals/smoke/_work/
 evals/smoke/artifacts/
 
-evals/l2/local_runs/
-evals/compare/
-
-# Local working trees (sealed runs, operator scripts, leftover draws).
+# Local working trees.
 .local/
-
-# Former live-tree paths. Kept so a stale script cannot commit output.
-skill-on-off/
-rehearsals/
-jaxs-knife-rehearsals/

@@ -200,7 +200,7 @@ def _html(stan_report: Dict[str, Any], jax_report: Dict[str, Any]) -> str:
   </style>
 </head>
 <body>
-  <h1>live NUTS smoke — inspection gallery (not a test gate)</h1>
+  <h1>live NUTS smoke: inspection gallery (not a test gate)</h1>
   <p>Same data, two engines, real NUTS. Ratings come from the diagnostic scripts.</p>
   <main>
     {card("stan", stan_report)}

@@ -1,8 +1,0 @@
-{
-  "id": "P1",
-  "engine": "either",
-  "copy_to_agent": [
-    "prompt.md",
-    "data.csv"
-  ]
-}

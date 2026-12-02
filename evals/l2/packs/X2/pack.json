@@ -1,8 +1,0 @@
-{
-  "id": "X2",
-  "engine": "jax",
-  "copy_to_agent": [
-    "prompt.md",
-    "data.npz"
-  ]
-}

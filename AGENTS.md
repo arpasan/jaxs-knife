@@ -1,19 +1,16 @@
 # jaxs-knife
 
-Agent Skill for a Gelman–Vehtari Bayesian workflow on Stan and JAX.
+Agent Skill for a Gelman-Vehtari Bayesian workflow on Stan and JAX.
 ArviZ `InferenceData` is the shared posterior object.
 
 ## Layout
 
-- `jaxs-knife/` — the skill (`SKILL.md`, `references/`, `scripts/`)
-- `evals/` — tests and scenario prompts; not shipped inside the skill folder
-- `docs/` — wordmark (name and artwork are not MIT; see `TRADEMARKS.md`)
+- `jaxs-knife/`: the skill (`SKILL.md`, `references/`, `scripts/`)
+- `evals/`: unit tests, live NUTS smoke tests, benchmark packs, and results; not shipped inside the skill folder
+- `docs/`: wordmark (name and artwork are not MIT; see `TRADEMARKS.md`)
 
-Local working directories (not in a clone): `.local/`, `stan_models/`.
-
-Do not copy rubric, pack `meta.json`, or eval prompts into `SKILL.md`
-or into an agent working directory. Do not open this tree as a solver
-workspace: this file is itself a playbook.
+Do not copy eval prompts or datasets into `SKILL.md` or into an agent
+working directory.
 
 ## Conventions
 
@@ -22,6 +19,7 @@ workspace: this file is itself a playbook.
   no prints in library code.
 - Do not treat BridgeStan host-callbacks as a JIT/GPU Stan path.
 - Do not transpile Stan to XLA.
+- Plain punctuation: no en or em dashes in text or code.
 
 ## Stack
 
